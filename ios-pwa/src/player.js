@@ -9,6 +9,7 @@ export class SonoraPlayer {
     recommendations,
     onStateChange,
     onError,
+    onOfflineInvalidated = null,
     audioElement = null
   }) {
     this.api = api;
@@ -17,6 +18,7 @@ export class SonoraPlayer {
     this.recommendations = recommendations;
     this.onStateChange = onStateChange;
     this.onError = onError;
+    this.onOfflineInvalidated = onOfflineInvalidated;
 
     const domAudio =
       audioElement ||
@@ -598,13 +600,51 @@ export class SonoraPlayer {
     }
   }
 
+  async _recoverFromCorruptOfflineCache(track, seq) {
+    if (!track || this._isRecoveringError) return;
+    this._isRecoveringError = true;
+    try {
+      this._prefetchedOfflineUrls.delete(track.id);
+      await this.offline?.removeTrack?.(track.id);
+      this.onOfflineInvalidated?.(track.id);
+      if (this._trackLoadSeq !== seq || this.currentTrack?.id !== track.id) return;
+
+      this.isOfflineSource = false;
+      this.sourceType = 'audio';
+      this.activeSourceKey = null;
+      this.activeStreamCandidates = [];
+      this.candidateIndex = 0;
+
+      if (typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false) {
+        this.isBuffering = false;
+        this.isPlaying = false;
+        this._emit();
+        this.onError?.(
+          'Сохранённый оффлайн-файл повреждён и удалён. Подключитесь к интернету, чтобы скачать трек заново.'
+        );
+        return;
+      }
+
+      this._isRecoveringError = false;
+      this.onError?.('Повреждённый оффлайн-файл удалён — загружаем поток из сети.');
+      await this._loadAndPlayTrack(track, this.currentTime, true, { countSession: false });
+    } finally {
+      this._isRecoveringError = false;
+    }
+  }
+
   async _handleAudioError() {
     if (this._isRecoveringError) return;
     const track = this.currentTrack;
-    if (!track || !this.audio.src || this.isOfflineSource) {
+    if (!track || !this.audio.src) {
       this.isBuffering = false;
       this.isPlaying = false;
       this._emit();
+      return;
+    }
+
+    if (this.isOfflineSource) {
+      await this._recoverFromCorruptOfflineCache(track, this._trackLoadSeq);
       return;
     }
 
@@ -642,7 +682,8 @@ export class SonoraPlayer {
         let freshInfo = null;
         try {
           freshInfo = await this.api.getStreamInfo(track.id, this.storage.settings.audioQuality, {
-            excludeGateways: this.failedGateways
+            excludeGateways: this.failedGateways,
+            preferProxied: this.extractorRetries >= 2
           });
         } catch {
           if (this._trackLoadSeq !== seq) return;
@@ -687,6 +728,7 @@ export class SonoraPlayer {
         return;
       }
 
+      this.streamCache.delete(track.id);
       this.isBuffering = false;
       this.isPlaying = false;
       this._emit();
@@ -906,7 +948,8 @@ export class SonoraPlayer {
               await this._persistPlayback(true);
               return;
             }
-            throw playErr;
+            await this._recoverFromCorruptOfflineCache(track, seq);
+            return;
           }
         }
         await this._persistPlayback(true);

@@ -2,9 +2,62 @@ import { formatUserErrorRu, sanitizeTrack } from './security.js';
 
 const OFFLINE_CACHE_NAME = 'sonora-offline-audio-v1';
 const CHUNK_READ_TIMEOUT_MS = 25000;
+const MIN_OFFLINE_AUDIO_BYTES = 16 * 1024;
 
 function cacheKeyForTrack(trackId) {
   return `./offline-audio/${encodeURIComponent(String(trackId || '').trim())}`;
+}
+
+export function isLikelyHlsUrl(url) {
+  const s = String(url || '').toLowerCase();
+  if (!s) return false;
+  return (
+    /\.m3u8(\?|#|$)/i.test(s) ||
+    s.includes('mpegurl') ||
+    s.includes('/manifest/hls') ||
+    s.includes('hls_playlist')
+  );
+}
+
+function isNonAudioMime(mime) {
+  const mt = String(mime || '').toLowerCase().trim();
+  if (!mt) return false;
+  return (
+    mt.startsWith('text/') ||
+    mt.includes('html') ||
+    mt.includes('json') ||
+    mt.includes('xml') ||
+    mt.includes('mpegurl') ||
+    mt.includes('m3u8') ||
+    mt.includes('javascript') ||
+    mt.startsWith('image/')
+  );
+}
+
+async function hasInvalidAudioPrefix(blob) {
+  if (!blob) return true;
+  try {
+    const slice = typeof blob.slice === 'function' ? blob.slice(0, 160) : blob;
+    const buf = await slice.arrayBuffer();
+    const head = new TextDecoder('utf-8', { fatal: false })
+      .decode(new Uint8Array(buf))
+      .trim()
+      .toLowerCase();
+    if (!head) return false;
+    return (
+      head.startsWith('#extm3u') ||
+      head.startsWith('#ext-x-') ||
+      head.startsWith('<!doctype') ||
+      head.startsWith('<html') ||
+      head.startsWith('<?xml') ||
+      head.startsWith('<head') ||
+      head.startsWith('<body') ||
+      head.startsWith('{') ||
+      head.startsWith('[{')
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function formatBytesRu(bytes) {
@@ -84,6 +137,54 @@ export class SonoraOfflineManager {
     this.downloadProgress.delete(trackId);
   }
 
+  async _validateCachedResponse(trackId, match) {
+    if (!match) return null;
+    const headerMime = match.headers?.get?.('content-type') || '';
+    const blob = await match.blob();
+    const meta = this.storage?.downloadedTracks?.find((t) => t.id === trackId);
+    const effectiveMime = headerMime || meta?.mimeType || blob?.type || '';
+    const invalidSize =
+      !blob ||
+      blob.size < 1024 ||
+      (meta && (Number(meta.durationSeconds) || 0) > 10 && blob.size < MIN_OFFLINE_AUDIO_BYTES);
+
+    if (invalidSize || isNonAudioMime(effectiveMime) || (await hasInvalidAudioPrefix(blob))) {
+      await this.removeTrack(trackId).catch(() => {});
+      return null;
+    }
+    return { blob, mimeType: effectiveMime || 'audio/mp4', meta };
+  }
+
+  async cleanupCorruptTracks() {
+    const list = Array.isArray(this.storage?.downloadedTracks)
+      ? [...this.storage.downloadedTracks]
+      : [];
+    if (list.length === 0) return 0;
+
+    let removed = 0;
+    const cache = this.isSupported() ? await caches.open(OFFLINE_CACHE_NAME).catch(() => null) : null;
+    for (const item of list) {
+      if (!item?.id) continue;
+      const smallForDuration =
+        Number(item.sizeBytes) > 0 &&
+        Number(item.sizeBytes) < MIN_OFFLINE_AUDIO_BYTES &&
+        (Number(item.durationSeconds) || 0) > 10;
+
+      if (smallForDuration || isNonAudioMime(item.mimeType)) {
+        await this.removeTrack(item.id);
+        removed++;
+        continue;
+      }
+
+      if (cache) {
+        const match = await cache.match(cacheKeyForTrack(item.id)).catch(() => null);
+        const checked = await this._validateCachedResponse(item.id, match);
+        if (!checked) removed++;
+      }
+    }
+    return removed;
+  }
+
   async getOfflinePlaybackUrl(trackId) {
     if (!this.isSupported() || !trackId) return null;
     const cachedUrl = this.activeObjectUrls.get(trackId);
@@ -91,10 +192,9 @@ export class SonoraOfflineManager {
     try {
       const cache = await caches.open(OFFLINE_CACHE_NAME);
       const match = await cache.match(cacheKeyForTrack(trackId));
-      if (!match) return null;
-      const blob = await match.blob();
-      if (!blob || blob.size === 0) return null;
-      const url = URL.createObjectURL(blob);
+      const checked = await this._validateCachedResponse(trackId, match);
+      if (!checked) return null;
+      const url = URL.createObjectURL(checked.blob);
       this.activeObjectUrls.set(trackId, url);
       return url;
     } catch {
@@ -111,14 +211,14 @@ export class SonoraOfflineManager {
     if (!match) {
       throw new Error('Файл не найден в оффлайн-кэше');
     }
-    const blob = await match.blob();
-    if (!blob || blob.size === 0) {
-      throw new Error('Сохранённый аудиофайл повреждён');
+    const checked = await this._validateCachedResponse(trackId, match);
+    if (!checked) {
+      throw new Error('Сохранённый аудиофайл повреждён и был очищен');
     }
-    const meta = this.storage?.downloadedTracks?.find((t) => t.id === trackId);
-    const mimeType = meta?.mimeType || blob.type || 'audio/mp4';
-    const filename = meta?.filename || buildSafeAudioFilename(meta || { id: trackId }, mimeType);
-    return { blob, filename, mimeType };
+    const filename =
+      checked.meta?.filename ||
+      buildSafeAudioFilename(checked.meta || { id: trackId }, checked.mimeType);
+    return { blob: checked.blob, filename, mimeType: checked.mimeType };
   }
 
   async downloadTrack(track, streamUrl, { onProgress = null, signal = null } = {}) {
@@ -126,6 +226,9 @@ export class SonoraOfflineManager {
     if (!clean) throw new Error('Некорректный трек для сохранения');
     if (!this.isSupported()) throw new Error('Оффлайн-кэш не поддерживается браузером');
     if (!streamUrl) throw new Error('Прямой аудиопоток недоступен для оффлайн-сохранения');
+    if (isLikelyHlsUrl(streamUrl)) {
+      throw new Error('HLS-поток (.m3u8) не подходит для оффлайн-сохранения');
+    }
 
     this.downloadingIds.add(clean.id);
     const localController = new AbortController();
@@ -149,7 +252,25 @@ export class SonoraOfflineManager {
       }
 
       const contentType = resp.headers.get('content-type') || 'audio/mp4';
+      if (isNonAudioMime(contentType)) {
+        try {
+          await resp.body?.cancel?.();
+        } catch {
+          // Ignore cancel error
+        }
+        throw new Error('Источник вернул веб-страницу или плейлист вместо аудиофайла');
+      }
+
       const totalBytes = Number(resp.headers.get('content-length')) || 0;
+      if (totalBytes > 0 && totalBytes < MIN_OFFLINE_AUDIO_BYTES) {
+        try {
+          await resp.body?.cancel?.();
+        } catch {
+          // Ignore cancel error
+        }
+        throw new Error('Получен слишком маленький или неполный аудиофайл');
+      }
+
       let blob = null;
 
       if (resp.body && typeof resp.body.getReader === 'function') {
@@ -179,8 +300,8 @@ export class SonoraOfflineManager {
         blob = await resp.blob();
       }
 
-      if (!blob || blob.size < 1024) {
-        throw new Error('Получен пустой или неполный аудиофайл');
+      if (!blob || blob.size < MIN_OFFLINE_AUDIO_BYTES || (await hasInvalidAudioPrefix(blob))) {
+        throw new Error('Получен пустой или повреждённый аудиофайл');
       }
 
       const finalType = contentType || blob.type || 'audio/mp4';
@@ -239,9 +360,11 @@ export class SonoraOfflineManager {
   }
 
   async downloadTrackWithCandidates(track, candidates = [], options = {}) {
-    const list = Array.isArray(candidates) ? candidates.filter(Boolean) : [];
+    const list = Array.isArray(candidates)
+      ? candidates.filter((u) => Boolean(u) && !isLikelyHlsUrl(u))
+      : [];
     if (list.length === 0) {
-      throw new Error('Нет доступного потока для оффлайн-сохранения');
+      throw new Error('Нет доступного прямого аудиофайла для оффлайн-сохранения');
     }
     const prioritized = [...list].sort((a, b) => {
       const aScore = a.includes('local=true') || a.includes('audius') ? 0 : 1;

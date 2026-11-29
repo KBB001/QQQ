@@ -303,6 +303,19 @@ export function formatUserErrorRu(err, fallback = 'Произошла ошибк
   if (/Failed to fetch|NetworkError|Load failed|ERR_NETWORK/i.test(msg)) {
     return 'Не удалось подключиться к сети. Проверьте интернет или источники в Настройках.';
   }
+  if (
+    /no supported source|NotSupportedError|MEDIA_ERR_SRC_NOT_SUPPORTED|DEMUXER_ERROR|PIPELINE_ERROR|Unable to load|unsupported audio/i.test(
+      msg
+    )
+  ) {
+    return 'Формат аудио не поддерживается или источник временно недоступен. Пробуем другой источник.';
+  }
+  if (/MEDIA_ERR_NETWORK|MEDIA_ERR_ABORTED/i.test(msg)) {
+    return 'Сбой передачи аудиопотока. Пробуем резервный источник.';
+  }
+  if (/NotAllowedError|user didn't interact/i.test(msg)) {
+    return 'Нажмите кнопку Play для запуска воспроизведения в браузере.';
+  }
   if (/Unexpected token|JSON/i.test(msg)) {
     return 'Внешний сервис вернул неполные или повреждённые данные.';
   }

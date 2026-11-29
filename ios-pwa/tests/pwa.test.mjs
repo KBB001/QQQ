@@ -1643,7 +1643,176 @@ test('hashPasswordWithSalt/verifyPasswordHash and Service Worker SHELL_ASSETS in
   }
 });
 
+test('SonoraOfflineManager rejects 3KB HTML/HLS stubs, cleans corrupt entries, and translates MediaErrors cleanly', async () => {
+  assert.match(
+    formatUserErrorRu(new Error('Failed to load because no supported source was found.')),
+    /Формат аудио не поддерживается/
+  );
 
+  const storage = new SonoraStorage();
+  await storage.init();
+  const mgr = new SonoraOfflineManager(storage);
 
+  const origCaches = globalThis.caches;
+  const origFetch = globalThis.fetch;
+  const origCreateObjectURL = URL.createObjectURL;
+  const storeMap = new Map();
 
+  try {
+    globalThis.caches = {
+      async open() {
+        return {
+          async put(key, resp) {
+            storeMap.set(key, resp);
+          },
+          async match(key) {
+            return storeMap.get(key) || null;
+          },
+          async delete(key) {
+            return storeMap.delete(key);
+          }
+        };
+      }
+    };
+    URL.createObjectURL = () => 'blob:mock-valid';
 
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s.includes('html-stub')) {
+        return new Response('<html><body>Error 403</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' }
+        });
+      }
+      if (s.includes('fake-3kb-m4a')) {
+        const bytes = new Uint8Array(3072);
+        bytes.set(new TextEncoder().encode('#EXTM3U\n#EXT-X-VERSION:3\n'));
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'content-type': 'audio/mp4', 'content-length': '3072' }
+        });
+      }
+      return new Response(new Uint8Array(32768), {
+        status: 200,
+        headers: { 'content-type': 'audio/mp4', 'content-length': '32768' }
+      });
+    };
+
+    const track = { id: 'kzTrack1234', title: 'Ер жүрегі', artist: 'Бауыржан Нұрмұхан', durationSeconds: 149 };
+
+    // Reject HLS URLs and 3KB HTML/M3U8 candidates, falling back to real 32KB audio candidate
+    const savedBytes = await mgr.downloadTrackWithCandidates(track, [
+      'https://cdn.example/playlist.m3u8',
+      'https://cdn.example/html-stub',
+      'https://cdn.example/fake-3kb-m4a',
+      'https://cdn.example/valid-audio.m4a'
+    ]);
+    assert.equal(savedBytes, 32768);
+    assert.equal(mgr.isDownloaded(track.id), true);
+
+    // Simulate legacy corrupt 3KB entry left in storage + cache
+    await storage.saveDownloadedTrack({
+      ...track,
+      id: 'legacy3kb99',
+      sizeBytes: 3072,
+      mimeType: 'audio/mp4',
+      downloadedAt: Date.now()
+    });
+    storeMap.set(
+      './offline-audio/legacy3kb99',
+      new Response(new Uint8Array(3072), { status: 200, headers: { 'content-type': 'audio/mp4' } })
+    );
+    const cleanedCount = await mgr.cleanupCorruptTracks();
+    assert.equal(cleanedCount, 1);
+    assert.equal(mgr.isDownloaded('legacy3kb99'), false);
+  } finally {
+    globalThis.caches = origCaches;
+    globalThis.fetch = origFetch;
+    URL.createObjectURL = origCreateObjectURL;
+  }
+});
+
+test('SonoraPlayer purges corrupt offline cache on NotSupportedError and falls back to online stream', async () => {
+  const { SonoraPlayer } = await import('../src/player.js');
+  const storage = new SonoraStorage();
+  await storage.init();
+
+  const track = { id: 'kzPlay12345', title: 'Ер жүрегі', artist: 'Бауыржан Нұрмұхан', durationSeconds: 149 };
+  let offlineRemoved = false;
+  let invalidatedId = '';
+  const errors = [];
+
+  const fakeOffline = {
+    async getOfflinePlaybackUrl(id) {
+      return id === track.id && !offlineRemoved ? 'blob:corrupt-3kb' : null;
+    },
+    async removeTrack(id) {
+      if (id === track.id) offlineRemoved = true;
+    }
+  };
+
+  const fakeApi = {
+    async getStreamInfo(id) {
+      return {
+        engine: 'audio',
+        sourceType: 'invidious',
+        sourceKey: 'https://inv.example',
+        id,
+        title: track.title,
+        artist: track.artist,
+        durationSeconds: 149,
+        streamUrl: 'https://inv.example/latest_version?id=kzPlay12345&itag=140&local=true',
+        streamCandidates: ['https://inv.example/latest_version?id=kzPlay12345&itag=140&local=true']
+      };
+    },
+    async fetchLyrics() {
+      return { synced: [], plain: '', source: '' };
+    },
+    async getRelatedTracks() {
+      return [];
+    }
+  };
+
+  const mockAudio = {
+    src: '',
+    paused: true,
+    currentTime: 0,
+    duration: 149,
+    playbackRate: 1,
+    volume: 1,
+    muted: false,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener() {},
+    pause() {
+      this.paused = true;
+    },
+    async play() {
+      if (this.src === 'blob:corrupt-3kb') {
+        const err = new Error('Failed to load because no supported source was found.');
+        err.name = 'NotSupportedError';
+        throw err;
+      }
+      this.paused = false;
+    }
+  };
+
+  const player = new SonoraPlayer({
+    api: fakeApi,
+    storage,
+    offline: fakeOffline,
+    recommendations: null,
+    audioElement: mockAudio,
+    onError: (msg) => errors.push(msg),
+    onOfflineInvalidated: (id) => {
+      invalidatedId = id;
+    }
+  });
+
+  await player.playTrack(track);
+  assert.equal(offlineRemoved, true);
+  assert.equal(invalidatedId, track.id);
+  assert.equal(player.isOfflineSource, false);
+  assert.equal(mockAudio.src, 'https://inv.example/latest_version?id=kzPlay12345&itag=140&local=true');
+  assert.ok(!errors.some((m) => m.includes('Failed to load because no supported source')));
+});

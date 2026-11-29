@@ -192,6 +192,7 @@ class SonoraApp {
 
   async init() {
     await this.storage.init();
+    await this.offline.cleanupCorruptTracks?.().catch(() => 0);
     this.recommendations.tasteTracker.rehydrate();
     this.applyTheme(this.storage.settings.themeMode);
     this.state.isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
@@ -209,7 +210,13 @@ class SonoraApp {
       offline: this.offline,
       recommendations: this.recommendations,
       onStateChange: () => this.onPlayerTick(),
-      onError: (msg) => this.showToast(msg)
+      onError: (msg) => this.showToast(msg),
+      onOfflineInvalidated: (trackId) => {
+        this._syncTrackOfflineUi(trackId);
+        if (this.state.activeTab === 'library' && this.state.librarySubtab === 'offline') {
+          this.renderMain();
+        }
+      }
     });
 
     this.bindGlobalEvents();
@@ -2543,6 +2550,7 @@ class SonoraApp {
 
     window.addEventListener('online', () => {
       this.state.isOnline = true;
+      this.api.clearHealthCooldowns?.();
       this.renderHeader();
       this.renderBanner();
       if (this.state.activeTab === 'settings') this.renderMain();

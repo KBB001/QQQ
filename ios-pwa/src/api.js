@@ -455,6 +455,10 @@ export class SonoraApi {
     }
   }
 
+  clearHealthCooldowns() {
+    this.unhealthyUntil.clear();
+  }
+
   reportStreamFailure(base) {
     const clean = sanitizeCustomNodeUrl(base);
     if (!clean) return;
@@ -478,7 +482,7 @@ export class SonoraApi {
     return [...healthy, ...cooling];
   }
 
-  async _fetchJson(url, options = {}, timeoutMs = 3600) {
+  async _fetchJson(url, options = {}, timeoutMs = 5500) {
     if (typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false) {
       throw new Error('Нет подключения к интернету. Доступна музыка из оффлайн-кэша.');
     }
@@ -650,7 +654,7 @@ export class SonoraApi {
     throw lastError || new Error('Каталог временно недоступен');
   }
 
-  async _tryPipedPool(path, { excludeGateways = new Set(), validate = null, timeoutMs = 3600 } = {}) {
+  async _tryPipedPool(path, { excludeGateways = new Set(), validate = null, timeoutMs = 6200, batchSize = 4 } = {}) {
     const rawPool = this._getPipedPool();
     const ordered = this._prioritizePool(rawPool, excludeGateways);
     const { node, data } = await this._raceNodesInBatches(
@@ -660,7 +664,7 @@ export class SonoraApi {
         if (validate) return validate(json, base);
         return json;
       },
-      3,
+      batchSize,
       'piped'
     );
     this.activeInstance = node;
@@ -668,7 +672,7 @@ export class SonoraApi {
     return { base: node, data };
   }
 
-  async _tryInvidiousPool(path, { excludeGateways = new Set(), validate = null, timeoutMs = 3600 } = {}) {
+  async _tryInvidiousPool(path, { excludeGateways = new Set(), validate = null, timeoutMs = 6200, batchSize = 4 } = {}) {
     const rawPool = this._getInvidiousPool();
     const ordered = this._prioritizePool(rawPool, excludeGateways);
     const { node, data } = await this._raceNodesInBatches(
@@ -678,7 +682,7 @@ export class SonoraApi {
         if (validate) return validate(json, base);
         return json;
       },
-      3,
+      batchSize,
       'invidious'
     );
     this.activeSourceLabel = `${new URL(node).hostname} (без рекламы)`;
@@ -710,6 +714,7 @@ export class SonoraApi {
   }
 
   async testCatalogHealth() {
+    this.clearHealthCooldowns();
     const { customApiBaseUrl } = this._getConfig();
 
     const probePiped = async () => {
@@ -1258,15 +1263,19 @@ export class SonoraApi {
     return out;
   }
 
-  async getStreamInfo(videoId, quality = 'HIGH', { excludeGateways = new Set() } = {}) {
+  async getStreamInfo(
+    videoId,
+    quality = 'HIGH',
+    { excludeGateways = new Set(), preferProxied = false } = {}
+  ) {
     const excludeKey = Array.from(excludeGateways || []).sort().join(',');
-    const dedupeKey = `${String(videoId || '').trim()}:${quality}:${excludeKey}`;
+    const dedupeKey = `${String(videoId || '').trim()}:${quality}:${preferProxied ? 'p' : 'd'}:${excludeKey}`;
 
     if (this.inflightStreams.has(dedupeKey)) {
       return this.inflightStreams.get(dedupeKey);
     }
 
-    const promise = this._resolveStreamInfo(videoId, quality, { excludeGateways });
+    const promise = this._resolveStreamInfo(videoId, quality, { excludeGateways, preferProxied });
     this.inflightStreams.set(dedupeKey, promise);
     try {
       return await promise;
@@ -1277,9 +1286,12 @@ export class SonoraApi {
 
   async getOfflineStreamCandidates(videoId, quality = 'HIGH', existingCandidates = []) {
     const rawId = String(videoId ?? '').trim();
-    const baseList = Array.isArray(existingCandidates) ? existingCandidates.filter(Boolean) : [];
-    const hasCorsFriendly = baseList.some((u) => u.includes('local=true') || u.includes('audius'));
-    if (hasCorsFriendly || rawId.startsWith('aud:')) {
+    const isDirectNonHls = (url) => {
+      const s = String(url || '').toLowerCase();
+      return s && !/\.m3u8(\?|#|$)|mpegurl|\/manifest\/hls|hls_playlist/i.test(s);
+    };
+    const baseList = (Array.isArray(existingCandidates) ? existingCandidates : []).filter(isDirectNonHls);
+    if (rawId.startsWith('aud:')) {
       return baseList;
     }
 
@@ -1298,9 +1310,14 @@ export class SonoraApi {
           validate: (inv, invBase) => ({
             proxyUrl: `${invBase}/latest_version?id=${encodeURIComponent(cleanId)}&itag=140&local=true`,
             fallbackUrls: this._buildStreamCandidates(
-              (Array.isArray(inv?.adaptiveFormats) ? inv.adaptiveFormats : [])
-                .filter((f) => String(f.type || '').startsWith('audio/') && f.url)
-                .map((f) => f.url)
+              [
+                ...(Array.isArray(inv?.adaptiveFormats) ? inv.adaptiveFormats : [])
+                  .filter((f) => String(f.type || '').startsWith('audio/') && f.url)
+                  .map((f) => f.url),
+                ...(Array.isArray(inv?.formatStreams) ? inv.formatStreams : [])
+                  .filter((f) => String(f.type || '').includes('mp4') && f.url)
+                  .map((f) => f.url)
+              ].filter(isDirectNonHls)
             )
           })
         }
@@ -1310,13 +1327,17 @@ export class SonoraApi {
         ...invProxiedUrls,
         ...baseList,
         ...(invInfo?.data?.fallbackUrls || [])
-      ]);
+      ]).filter(isDirectNonHls);
     } catch {
-      return this._buildStreamCandidates([...invProxiedUrls, ...baseList]);
+      return this._buildStreamCandidates([...invProxiedUrls, ...baseList]).filter(isDirectNonHls);
     }
   }
 
-  async _resolveStreamInfo(videoId, quality = 'HIGH', { excludeGateways = new Set() } = {}) {
+  async _resolveStreamInfo(
+    videoId,
+    quality = 'HIGH',
+    { excludeGateways = new Set(), preferProxied = false } = {}
+  ) {
     const rawId = String(videoId ?? '').trim();
     if (rawId.startsWith('aud:')) {
       const audId = rawId.slice(4);
@@ -1348,8 +1369,7 @@ export class SonoraApi {
     const cleanId = extractVideoId(rawId);
     if (!cleanId) throw new Error('Неверный идентификатор трека');
 
-    // Tier 1: Parallel Piped Federation (direct ad-free M4A/HLS audio)
-    try {
+    const tryPipedTier = async () => {
       const { base, data: result } = await this._tryPipedPool(
         `/streams/${encodeURIComponent(cleanId)}`,
         {
@@ -1415,12 +1435,10 @@ export class SonoraApi {
         this.activeInstance = base;
         return result;
       }
-    } catch {
-      // Fall through to Invidious parallel federation
-    }
+      return null;
+    };
 
-    // Tier 2: Parallel Invidious Federation (prioritize local=true CORS/IP-safe M4A proxy)
-    try {
+    const tryInvidiousTier = async () => {
       const { data: invResult } = await this._tryInvidiousPool(
         `/api/v1/videos/${encodeURIComponent(cleanId)}`,
         {
@@ -1436,6 +1454,12 @@ export class SonoraApi {
                     codec: f.encoding || ''
                   }))
               : [];
+            const muxedFormats = Array.isArray(inv?.formatStreams)
+              ? inv.formatStreams
+                  .filter((f) => String(f.type || '').includes('mp4') && f.url)
+                  .sort((a, b) => (String(a.itag) === '18' ? -1 : String(b.itag) === '18' ? 1 : 0))
+                  .map((f) => f.url)
+              : [];
             const support = getAudioPlaybackSupport();
             const invProxiedM4a = `${invBase}/latest_version?id=${encodeURIComponent(cleanId)}&itag=140&local=true`;
             const invProxiedWebm = support.webm
@@ -1446,6 +1470,7 @@ export class SonoraApi {
               invProxiedM4a,
               invProxiedWebm,
               selected?.url,
+              ...muxedFormats,
               selected?.fallbackUrl
             ]);
             if (streamCandidates.length === 0) throw new Error('Нет аудиопотоков Invidious');
@@ -1474,9 +1499,29 @@ export class SonoraApi {
           }
         }
       );
-      if (invResult) return invResult;
-    } catch {
-      // Throw clean error below (never fall back to ad-serving YouTube IFrame)
+      return invResult || null;
+    };
+
+    const tiers = preferProxied ? [tryInvidiousTier, tryPipedTier] : [tryPipedTier, tryInvidiousTier];
+    for (const runTier of tiers) {
+      try {
+        const res = await runTier();
+        if (res) return res;
+      } catch {
+        // Continue to next tier
+      }
+    }
+
+    if (this.unhealthyUntil.size > 0) {
+      this.clearHealthCooldowns();
+      for (const runTier of tiers) {
+        try {
+          const res = await runTier();
+          if (res) return res;
+        } catch {
+          // Exhausted all mirrors
+        }
+      }
     }
 
     throw new Error(
