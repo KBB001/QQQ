@@ -28,7 +28,7 @@ export function buildImportPlaylistModalHtml() {
 export function buildRenamePlaylistModalHtml(playlist) {
   return `
     <h3 class="modal-title">Изменить плейлист</h3>
-    <form id="rename-playlist-form" data-playlist-id="${playlist.id}">
+    <form id="rename-playlist-form" data-playlist-id="${escapeHtml(playlist.id)}">
       <input id="rename-playlist-name" class="ios-field" type="text" value="${escapeHtml(playlist.name)}" required />
       <input id="rename-playlist-desc" class="ios-field" type="text" placeholder="Описание" value="${escapeHtml(playlist.description || '')}" />
       <button type="submit" class="btn-primary-full">Сохранить</button>
@@ -41,7 +41,7 @@ export function buildDeletePlaylistModalHtml(playlist) {
   return `
     <h3 class="modal-title">Удалить плейлист «${escapeHtml(playlist.name)}»?</h3>
     <p class="modal-desc">Это действие удалит список треков из локальной медиатеки.</p>
-    <button type="button" class="btn-danger-full" data-action="delete-playlist" data-playlist-id="${playlist.id}">Удалить</button>
+    <button type="button" class="btn-danger-full" data-action="delete-playlist" data-playlist-id="${escapeHtml(playlist.id)}">Удалить</button>
     <button type="button" class="btn-secondary-full" data-action="close-modal">Отмена</button>
   `;
 }
@@ -92,7 +92,7 @@ export function buildAddToPlaylistModalHtml(track, playlists) {
         ? playlists
             .map(
               (pl) =>
-                `<button type="button" class="btn-secondary-full" data-action="add-to-specific-playlist" data-playlist-id="${pl.id}" data-track-id="${safeId}">${escapeHtml(pl.name)} (${pl.tracks.length})</button>`
+                `<button type="button" class="btn-secondary-full" data-action="add-to-specific-playlist" data-playlist-id="${escapeHtml(pl.id)}" data-track-id="${safeId}">${escapeHtml(pl.name)} (${pl.tracks.length})</button>`
             )
             .join('')
         : '<p class="modal-desc">У вас пока нет плейлистов.</p>'
@@ -126,7 +126,7 @@ export function buildAddTracksPickerModalHtml({
                 registerTrack(t);
                 const already = playlistTrackIds.has(t.id);
                 return `
-                  <button type="button" class="track-row" data-action="pick-track-for-playlist" data-playlist-id="${playlistId}" data-track-id="${escapeHtml(t.id)}">
+                  <button type="button" class="track-row" data-action="pick-track-for-playlist" data-playlist-id="${escapeHtml(playlistId)}" data-track-id="${escapeHtml(t.id)}">
                     <img src="${escapeHtml(getSafeThumb(t))}" alt="" class="track-thumb" loading="lazy" />
                     <div class="track-meta">
                       <div class="track-title">${escapeHtml(t.title)}</div>
@@ -143,16 +143,17 @@ export function buildAddTracksPickerModalHtml({
               : 'Список пуст. Переключитесь на «Поиск» или послушайте музыку.'
           }</p>`;
 
+  const safePlId = escapeHtml(playlistId);
   return `
     <h3 class="modal-title">Добавить треки</h3>
     <div class="segmented-control cols-3">
-      <button type="button" class="seg-btn ${tab === 'search' ? 'active' : ''}" data-action="picker-set-tab" data-picker-tab="search" data-playlist-id="${playlistId}">Поиск</button>
-      <button type="button" class="seg-btn ${tab === 'favorites' ? 'active' : ''}" data-action="picker-set-tab" data-picker-tab="favorites" data-playlist-id="${playlistId}">Избранное</button>
-      <button type="button" class="seg-btn ${tab === 'history' ? 'active' : ''}" data-action="picker-set-tab" data-picker-tab="history" data-playlist-id="${playlistId}">История</button>
+      <button type="button" class="seg-btn ${tab === 'search' ? 'active' : ''}" data-action="picker-set-tab" data-picker-tab="search" data-playlist-id="${safePlId}">Поиск</button>
+      <button type="button" class="seg-btn ${tab === 'favorites' ? 'active' : ''}" data-action="picker-set-tab" data-picker-tab="favorites" data-playlist-id="${safePlId}">Избранное</button>
+      <button type="button" class="seg-btn ${tab === 'history' ? 'active' : ''}" data-action="picker-set-tab" data-picker-tab="history" data-playlist-id="${safePlId}">История</button>
     </div>
     ${
       tab === 'search'
-        ? `<form id="picker-search-form" data-playlist-id="${playlistId}" class="search-bar-wrap">
+        ? `<form id="picker-search-form" data-playlist-id="${safePlId}" class="search-bar-wrap">
              <div class="search-input-box">
                <input id="picker-search-input" class="search-input" type="search" placeholder="Найти трек в каталоге…" value="${escapeHtml(query)}" />
              </div>
@@ -577,7 +578,7 @@ export function buildListeningStatsModalHtml(stats, moodLabelFn) {
               <span>${escapeHtml(r.label)}</span>
               <span>${r.count} (${pct}%)</span>
             </div>
-            <div class="stats-bar-track"><div class="stats-bar-fill" style="width:${pct}%"></div></div>
+            <div class="stats-bar-track"><div class="stats-bar-fill" data-width-pct="${pct}"></div></div>
           </div>`;
         })
         .join('')}

@@ -218,7 +218,17 @@ export function buildCoOccurrenceMap(playlists = [], extraPools = []) {
 
 export function diversifyRecommendations(tracks = [], moodProfiler = new TrackMoodProfiler()) {
   if (!Array.isArray(tracks) || tracks.length <= 1) return tracks || [];
-  const remaining = [...tracks];
+  const seenIds = new Set();
+  const remaining = [];
+  for (const t of tracks) {
+    if (!t) continue;
+    if (t.id) {
+      if (seenIds.has(t.id)) continue;
+      seenIds.add(t.id);
+    }
+    remaining.push(t);
+  }
+  if (remaining.length <= 1) return remaining;
   const result = [];
   const seenCanonicalKeys = new Map();
 
@@ -230,9 +240,10 @@ export function diversifyRecommendations(tracks = [], moodProfiler = new TrackMo
       : '';
 
     let chosenIdx = -1;
-    // Pass 1: avoid both consecutive artist AND any already-used canonical song version
+    // Pass 1: avoid same ID, consecutive artist AND any already-used canonical song version
     for (let i = 0; i < remaining.length; i++) {
       const cand = remaining[i];
+      if (prev?.id && cand.id === prev.id) continue;
       const artist = moodProfiler.normalizeArtist(cand.artist);
       const key = cand.canonicalKey || parseTrackVersionInfo(cand.title, cand.artist).canonicalKey;
       const sameArtistAsPrev = prevArtist && prevArtist !== 'unknown' && artist === prevArtist;
@@ -248,6 +259,7 @@ export function diversifyRecommendations(tracks = [], moodProfiler = new TrackMo
     if (chosenIdx < 0) {
       for (let i = 0; i < remaining.length; i++) {
         const cand = remaining[i];
+        if (prev?.id && cand.id === prev.id) continue;
         const key = cand.canonicalKey || parseTrackVersionInfo(cand.title, cand.artist).canonicalKey;
         const sameVersionAsPrev = prevKey && key && key === prevKey;
         const repeatedVersionCount = key ? seenCanonicalKeys.get(key) || 0 : 0;
@@ -258,10 +270,11 @@ export function diversifyRecommendations(tracks = [], moodProfiler = new TrackMo
       }
     }
 
-    // Pass 3: avoid consecutive artist and consecutive same canonical version
+    // Pass 3: avoid consecutive artist and consecutive same canonical version / ID
     if (chosenIdx < 0) {
       for (let i = 0; i < remaining.length; i++) {
         const cand = remaining[i];
+        if (prev?.id && cand.id === prev.id) continue;
         const artist = moodProfiler.normalizeArtist(cand.artist);
         const key = cand.canonicalKey || parseTrackVersionInfo(cand.title, cand.artist).canonicalKey;
         const sameArtistAsPrev = prevArtist && prevArtist !== 'unknown' && artist === prevArtist;
@@ -273,16 +286,21 @@ export function diversifyRecommendations(tracks = [], moodProfiler = new TrackMo
       }
     }
 
-    // Pass 4: avoid consecutive same canonical version at least
+    // Pass 4: avoid consecutive same canonical version / same ID at least
     if (chosenIdx < 0) {
       for (let i = 0; i < remaining.length; i++) {
         const cand = remaining[i];
+        if (prev?.id && cand.id === prev.id) continue;
         const key = cand.canonicalKey || parseTrackVersionInfo(cand.title, cand.artist).canonicalKey;
         if (!prevKey || !key || key !== prevKey) {
           chosenIdx = i;
           break;
         }
       }
+    }
+
+    if (chosenIdx < 0 && prev?.id) {
+      chosenIdx = remaining.findIndex((c) => c.id !== prev.id);
     }
 
     if (chosenIdx < 0) chosenIdx = 0;

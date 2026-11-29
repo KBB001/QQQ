@@ -350,6 +350,9 @@ export class SonoraOfflineManager {
       if (err?.name === 'AbortError' || localController.signal.aborted) {
         throw err;
       }
+      if (err?.name === 'QuotaExceededError') {
+        throw new Error('Недостаточно памяти устройства для сохранения трека оффлайн. Освободите место в Настройках.');
+      }
       throw new Error(formatUserErrorRu(err, 'Ошибка оффлайн-загрузки'));
     } finally {
       if (signal) signal.removeEventListener('abort', onExternalAbort);
@@ -430,5 +433,115 @@ export class SonoraOfflineManager {
       totalBytes,
       formattedSize: formatBytesRu(totalBytes)
     };
+  }
+
+  _collectProtectedTrackIds() {
+    const protectedIds = new Set();
+    for (const f of this.storage?.library?.favorites || []) {
+      if (f?.id) protectedIds.add(f.id);
+    }
+    for (const pl of this.storage?.library?.playlists || []) {
+      for (const t of pl?.tracks || []) {
+        if (t?.id) protectedIds.add(t.id);
+      }
+    }
+    return protectedIds;
+  }
+
+  async getStaleCacheStats(maxAgeDays = 30, nowMs = Date.now()) {
+    const list = Array.isArray(this.storage?.downloadedTracks) ? this.storage.downloadedTracks : [];
+    const totalBytes = list.reduce((sum, item) => sum + (Number(item.sizeBytes) || 0), 0);
+    const homeStats = this.storage?.getHomeCacheStats?.() || { moodCount: 0, trackCount: 0, approxBytes: 0 };
+    const protectedIds = this._collectProtectedTrackIds();
+    const cutoff = nowMs - Math.max(1, Number(maxAgeDays) || 30) * 24 * 60 * 60 * 1000;
+
+    let staleTracks = [];
+    for (const item of list) {
+      if (!item?.id) continue;
+      const smallCorrupt =
+        Number(item.sizeBytes) > 0 &&
+        Number(item.sizeBytes) < MIN_OFFLINE_AUDIO_BYTES &&
+        (Number(item.durationSeconds) || 0) > 10;
+      const oldUnpinned =
+        Number(item.downloadedAt) > 0 &&
+        Number(item.downloadedAt) < cutoff &&
+        !protectedIds.has(item.id);
+      if (smallCorrupt || isNonAudioMime(item.mimeType) || oldUnpinned) {
+        staleTracks.push(item);
+      }
+    }
+
+    let orphanCount = 0;
+    if (this.isSupported()) {
+      try {
+        const cache = await caches.open(OFFLINE_CACHE_NAME);
+        const keys = await cache.keys();
+        const trackedKeys = new Set(list.map((t) => cacheKeyForTrack(t.id)));
+        for (const req of keys) {
+          const urlPath = req?.url || '';
+          const matched = Array.from(trackedKeys).some((tk) => urlPath.endsWith(tk.replace('./', '/')));
+          if (!matched) orphanCount += 1;
+        }
+      } catch {
+        // Ignore cache enumeration errors
+      }
+    }
+
+    const staleAudioBytes = staleTracks.reduce((sum, t) => sum + (Number(t.sizeBytes) || 0), 0);
+    const totalCacheBytes = totalBytes + (homeStats.approxBytes || 0);
+    return {
+      totalAudioCount: list.length,
+      totalAudioBytes: totalBytes,
+      homeCacheBytes: homeStats.approxBytes || 0,
+      homeCacheCount: homeStats.trackCount || 0,
+      totalBytes: totalCacheBytes,
+      staleTrackCount: staleTracks.length,
+      orphanCount,
+      staleBytes: staleAudioBytes + (homeStats.approxBytes || 0),
+      formattedTotal: formatBytesRu(totalCacheBytes),
+      formattedStale: formatBytesRu(staleAudioBytes + (homeStats.approxBytes || 0))
+    };
+  }
+
+  async clearStaleCache({ maxAgeDays = 30, nowMs = Date.now(), includeHomeCache = true } = {}) {
+    let removedCount = await this.cleanupCorruptTracks();
+    const list = Array.isArray(this.storage?.downloadedTracks) ? [...this.storage.downloadedTracks] : [];
+    const protectedIds = this._collectProtectedTrackIds();
+    const cutoff = nowMs - Math.max(1, Number(maxAgeDays) || 30) * 24 * 60 * 60 * 1000;
+
+    for (const item of list) {
+      if (!item?.id) continue;
+      const oldUnpinned =
+        Number(item.downloadedAt) > 0 &&
+        Number(item.downloadedAt) < cutoff &&
+        !protectedIds.has(item.id);
+      if (oldUnpinned) {
+        await this.removeTrack(item.id);
+        removedCount += 1;
+      }
+    }
+
+    if (this.isSupported()) {
+      try {
+        const cache = await caches.open(OFFLINE_CACHE_NAME);
+        const keys = await cache.keys();
+        const trackedKeys = new Set((this.storage?.downloadedTracks || []).map((t) => cacheKeyForTrack(t.id)));
+        for (const req of keys) {
+          const urlPath = req?.url || '';
+          const matched = Array.from(trackedKeys).some((tk) => urlPath.endsWith(tk.replace('./', '/')));
+          if (!matched) {
+            await cache.delete(req);
+            removedCount += 1;
+          }
+        }
+      } catch {
+        // Ignore cache cleanup errors
+      }
+    }
+
+    if (includeHomeCache && this.storage?.clearHomeCache) {
+      await this.storage.clearHomeCache();
+    }
+    return removedCount;
   }
 }

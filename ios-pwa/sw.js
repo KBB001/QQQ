@@ -1,5 +1,6 @@
-const CACHE_VERSION = '__BUILD_VERSION__';
-const CACHE_REV = '2026-11-29-v7';
+// В проекте нет бандлера: при любом изменении SHELL_ASSETS вручную поднимайте CACHE_VERSION / CACHE_REV.
+const CACHE_VERSION = 'v1.8.0';
+const CACHE_REV = '2026-11-29-v8';
 const CACHE_NAME = `sonora-ios-shell-${CACHE_VERSION}-${CACHE_REV}`;
 
 const SHELL_ASSETS = [
@@ -12,6 +13,7 @@ const SHELL_ASSETS = [
   './src/api.js',
   './src/recommendations.js',
   './src/offline.js',
+  './src/navigation.js',
   './src/modals.js',
   './src/player.js',
   './src/app.js',

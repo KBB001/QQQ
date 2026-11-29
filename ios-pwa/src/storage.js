@@ -222,48 +222,78 @@ export class SonoraStorage {
 
   async _read(key) {
     if (this.db) {
-      return idbGet(this.db, key);
+      try {
+        const val = await idbGet(this.db, key);
+        if (val !== undefined && val !== null) return val;
+      } catch {
+        // Fallback to localStorage / memory if IndexedDB fails or is closed
+      }
     }
     try {
       const raw = globalThis.localStorage?.getItem(key);
-      return raw ? JSON.parse(raw) : null;
+      if (!raw) return this.memoryFallback.get(key) ?? null;
+      return JSON.parse(raw);
     } catch {
+      try {
+        globalThis.localStorage?.removeItem?.(key);
+      } catch {
+        // Ignore Safari private mode removeItem error
+      }
       return this.memoryFallback.get(key) ?? null;
     }
   }
 
   async _write(key, value) {
+    this.memoryFallback.set(key, value);
     if (this.db) {
-      await idbSet(this.db, key, value);
-      return;
+      try {
+        await idbSet(this.db, key, value);
+        return;
+      } catch (err) {
+        if (err?.name === 'QuotaExceededError') {
+          throw new Error('QuotaExceededError: Недостаточно памяти устройства');
+        }
+        // Fallback to localStorage / memoryFallback
+      }
     }
     try {
       globalThis.localStorage?.setItem(key, JSON.stringify(value));
-    } catch {
-      this.memoryFallback.set(key, value);
+    } catch (err) {
+      if (err?.name === 'QuotaExceededError') {
+        throw new Error('QuotaExceededError: Недостаточно памяти устройства');
+      }
+      // Keep in memoryFallback for Safari private mode
     }
   }
 
   async _remove(key) {
+    this.memoryFallback.delete(key);
     if (this.db) {
-      await idbDelete(this.db, key);
-      return;
+      try {
+        await idbDelete(this.db, key);
+      } catch {
+        // Ignore IDB remove error
+      }
     }
     try {
       globalThis.localStorage?.removeItem(key);
     } catch {
-      this.memoryFallback.delete(key);
+      // Ignore Safari private mode removeItem error
     }
   }
 
   async _getOrCreateDeviceKey() {
     if (!this.db || !globalThis.crypto?.subtle) return null;
-    let key = await idbGet(this.db, KEY_DEVICE_KEY);
-    if (!key) {
-      key = await generateDeviceAesKey();
-      await idbSet(this.db, KEY_DEVICE_KEY, key);
+    try {
+      let key = await idbGet(this.db, KEY_DEVICE_KEY);
+      if (!key) {
+        key = await generateDeviceAesKey();
+        await idbSet(this.db, KEY_DEVICE_KEY, key);
+      }
+      return key;
+    } catch {
+      return null;
     }
-    return key;
   }
 
   async init() {
@@ -739,6 +769,26 @@ export class SonoraStorage {
       [moodId]: { updatedAt: Date.now(), tracks: clean }
     };
     await this._write(KEY_HOME_CACHE, this.homeCache);
+  }
+
+  getHomeCacheStats() {
+    const entries = Object.values(this.homeCache || {});
+    let trackCount = 0;
+    let approxBytes = 0;
+    for (const e of entries) {
+      if (Array.isArray(e?.tracks)) trackCount += e.tracks.length;
+    }
+    try {
+      approxBytes = JSON.stringify(this.homeCache || {}).length * 2;
+    } catch {
+      approxBytes = trackCount * 512;
+    }
+    return { moodCount: entries.length, trackCount, approxBytes };
+  }
+
+  async clearHomeCache() {
+    this.homeCache = {};
+    await this._remove(KEY_HOME_CACHE);
   }
 
   async saveFastNode(kind, baseUrl) {
@@ -1280,109 +1330,125 @@ export class SonoraStorage {
 
   async importBackupObject(rawJson) {
     const normalized = normalizeBackupPayload(rawJson);
-    const favMap = new Map(this.library.favorites.map((t) => [t.id, t]));
-    let tracksRestored = 0;
-    for (const track of normalized.favorites) {
-      if (!favMap.has(track.id)) {
-        favMap.set(track.id, track);
-        tracksRestored++;
-      } else {
-        favMap.set(track.id, { ...favMap.get(track.id), ...track });
-      }
-    }
-    this.library.favorites = Array.from(favMap.values());
+    const snapshot = {
+      library: JSON.parse(JSON.stringify(this.library)),
+      trackStats: JSON.parse(JSON.stringify(this.trackStats)),
+      affinities: JSON.parse(JSON.stringify(this.affinities)),
+      settings: JSON.parse(JSON.stringify(this.settings))
+    };
 
-    const histMap = new Map(this.library.history.map((t) => [t.id, t]));
-    for (const track of normalized.history) {
-      if (!histMap.has(track.id)) {
-        histMap.set(track.id, track);
-        tracksRestored++;
-      } else {
-        histMap.set(track.id, { ...histMap.get(track.id), ...track });
-      }
-    }
-    this.library.history = Array.from(histMap.values()).slice(0, 120);
-
-    let playlistsRestored = 0;
-    for (const pl of normalized.playlists) {
-      const { addedCount } = await this.mergePlaylist(
-        pl.name,
-        pl.description,
-        pl.tracks,
-        pl.youtubePlaylistId
-      );
-      if (addedCount > 0) playlistsRestored++;
-    }
-
-    let searchQueriesRestored = 0;
-    const existingQueries = new Set(this.library.searchHistory.map((q) => q.toLowerCase()));
-    for (const q of normalized.searchHistory) {
-      if (!existingQueries.has(q.toLowerCase())) {
-        existingQueries.add(q.toLowerCase());
-        this.library.searchHistory.push(q);
-        searchQueriesRestored++;
-      }
-    }
-    this.library.searchHistory = this.library.searchHistory.slice(0, 20);
-
-    if (normalized.trackStats && typeof normalized.trackStats === 'object') {
-      for (const [id, entry] of Object.entries(normalized.trackStats)) {
-        const cleanEntry = sanitizeTrackStatEntry(id, entry);
-        if (!cleanEntry) continue;
-        const cur = this.trackStats[cleanEntry.id];
-        if (!cur) {
-          this.trackStats[cleanEntry.id] = cleanEntry;
+    try {
+      const favMap = new Map(this.library.favorites.map((t) => [t.id, t]));
+      let tracksRestored = 0;
+      for (const track of normalized.favorites) {
+        if (!favMap.has(track.id)) {
+          favMap.set(track.id, track);
+          tracksRestored++;
         } else {
-          this.trackStats[cleanEntry.id] = {
-            ...cur,
-            ...cleanEntry,
-            playCount: Math.max(cur.playCount || 0, cleanEntry.playCount),
-            completeCount: Math.max(cur.completeCount || 0, cleanEntry.completeCount),
-            quickSkipCount: Math.max(cur.quickSkipCount || 0, cleanEntry.quickSkipCount),
-            partialSkipCount: Math.max(cur.partialSkipCount || 0, cleanEntry.partialSkipCount),
-            totalListenedSeconds: Math.max(cur.totalListenedSeconds || 0, cleanEntry.totalListenedSeconds),
-            lastPlayedAt: Math.max(cur.lastPlayedAt || 0, cleanEntry.lastPlayedAt),
-            timeOfDayCounts: {
-              morning: Math.max(cur.timeOfDayCounts?.morning || 0, cleanEntry.timeOfDayCounts.morning),
-              day: Math.max(cur.timeOfDayCounts?.day || 0, cleanEntry.timeOfDayCounts.day),
-              evening: Math.max(cur.timeOfDayCounts?.evening || 0, cleanEntry.timeOfDayCounts.evening),
-              night: Math.max(cur.timeOfDayCounts?.night || 0, cleanEntry.timeOfDayCounts.night)
-            }
-          };
+          favMap.set(track.id, { ...favMap.get(track.id), ...track });
         }
       }
-      await this._saveTrackStats();
-    }
+      this.library.favorites = Array.from(favMap.values());
 
-    if (Array.isArray(normalized.affinities)) {
-      const affMap = new Map(this.affinities.map((a) => [a.trackId, a]));
-      for (const entity of normalized.affinities) {
-        if (!entity?.trackId) continue;
-        const cur = affMap.get(entity.trackId);
-        if (!cur || (Number(entity.lastInteractedAt) || 0) > (Number(cur.lastInteractedAt) || 0)) {
-          affMap.set(entity.trackId, entity);
+      const histMap = new Map(this.library.history.map((t) => [t.id, t]));
+      for (const track of normalized.history) {
+        if (!histMap.has(track.id)) {
+          histMap.set(track.id, track);
+          tracksRestored++;
+        } else {
+          histMap.set(track.id, { ...histMap.get(track.id), ...track });
         }
       }
-      this.affinities = Array.from(affMap.values()).slice(0, 500);
-      await this._write(KEY_AFFINITIES, this.affinities);
-    }
+      this.library.history = Array.from(histMap.values()).slice(0, 120);
 
-    if (normalized.settings) {
-      await this.updateSettings({
-        audioQuality: normalized.settings.audioQuality || this.settings.audioQuality,
-        themeMode: normalized.settings.themeMode || this.settings.themeMode,
-        autoplayEnabled:
-          typeof normalized.settings.autoplayEnabled === 'boolean'
-            ? normalized.settings.autoplayEnabled
-            : this.settings.autoplayEnabled,
-        encryptBackupsEnabled:
-          typeof normalized.settings.encryptBackupsEnabled === 'boolean'
-            ? normalized.settings.encryptBackupsEnabled
-            : this.settings.encryptBackupsEnabled
-      });
-    }
+      let playlistsRestored = 0;
+      for (const pl of normalized.playlists) {
+        const { addedCount } = await this.mergePlaylist(
+          pl.name,
+          pl.description,
+          pl.tracks,
+          pl.youtubePlaylistId
+        );
+        if (addedCount > 0) playlistsRestored++;
+      }
 
-    await this._saveLibrary();
-    return { tracksRestored, playlistsRestored, searchQueriesRestored };
+      let searchQueriesRestored = 0;
+      const existingQueries = new Set(this.library.searchHistory.map((q) => q.toLowerCase()));
+      for (const q of normalized.searchHistory) {
+        if (!existingQueries.has(q.toLowerCase())) {
+          existingQueries.add(q.toLowerCase());
+          this.library.searchHistory.push(q);
+          searchQueriesRestored++;
+        }
+      }
+      this.library.searchHistory = this.library.searchHistory.slice(0, 20);
+
+      if (normalized.trackStats && typeof normalized.trackStats === 'object') {
+        for (const [id, entry] of Object.entries(normalized.trackStats)) {
+          const cleanEntry = sanitizeTrackStatEntry(id, entry);
+          if (!cleanEntry) continue;
+          const cur = this.trackStats[cleanEntry.id];
+          if (!cur) {
+            this.trackStats[cleanEntry.id] = cleanEntry;
+          } else {
+            this.trackStats[cleanEntry.id] = {
+              ...cur,
+              ...cleanEntry,
+              playCount: Math.max(cur.playCount || 0, cleanEntry.playCount),
+              completeCount: Math.max(cur.completeCount || 0, cleanEntry.completeCount),
+              quickSkipCount: Math.max(cur.quickSkipCount || 0, cleanEntry.quickSkipCount),
+              partialSkipCount: Math.max(cur.partialSkipCount || 0, cleanEntry.partialSkipCount),
+              totalListenedSeconds: Math.max(cur.totalListenedSeconds || 0, cleanEntry.totalListenedSeconds),
+              lastPlayedAt: Math.max(cur.lastPlayedAt || 0, cleanEntry.lastPlayedAt),
+              timeOfDayCounts: {
+                morning: Math.max(cur.timeOfDayCounts?.morning || 0, cleanEntry.timeOfDayCounts.morning),
+                day: Math.max(cur.timeOfDayCounts?.day || 0, cleanEntry.timeOfDayCounts.day),
+                evening: Math.max(cur.timeOfDayCounts?.evening || 0, cleanEntry.timeOfDayCounts.evening),
+                night: Math.max(cur.timeOfDayCounts?.night || 0, cleanEntry.timeOfDayCounts.night)
+              }
+            };
+          }
+        }
+        await this._saveTrackStats();
+      }
+
+      if (Array.isArray(normalized.affinities)) {
+        const affMap = new Map(this.affinities.map((a) => [a.trackId, a]));
+        for (const entity of normalized.affinities) {
+          if (!entity?.trackId) continue;
+          const cur = affMap.get(entity.trackId);
+          if (!cur || (Number(entity.lastInteractedAt) || 0) > (Number(cur.lastInteractedAt) || 0)) {
+            affMap.set(entity.trackId, entity);
+          }
+        }
+        this.affinities = Array.from(affMap.values()).slice(0, 500);
+        await this._write(KEY_AFFINITIES, this.affinities);
+      }
+
+      if (normalized.settings) {
+        await this.updateSettings({
+          audioQuality: normalized.settings.audioQuality || this.settings.audioQuality,
+          themeMode: normalized.settings.themeMode || this.settings.themeMode,
+          autoplayEnabled:
+            typeof normalized.settings.autoplayEnabled === 'boolean'
+              ? normalized.settings.autoplayEnabled
+              : this.settings.autoplayEnabled,
+          encryptBackupsEnabled:
+            typeof normalized.settings.encryptBackupsEnabled === 'boolean'
+              ? normalized.settings.encryptBackupsEnabled
+              : this.settings.encryptBackupsEnabled
+        });
+      }
+
+      await this._saveLibrary();
+      return { tracksRestored, playlistsRestored, searchQueriesRestored };
+    } catch (err) {
+      this.library = snapshot.library;
+      this.trackStats = snapshot.trackStats;
+      this.affinities = snapshot.affinities;
+      this.settings = snapshot.settings;
+      await this._saveLibrary().catch(() => {});
+      throw err;
+    }
   }
 }

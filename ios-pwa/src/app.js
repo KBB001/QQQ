@@ -24,6 +24,7 @@ import {
   buildTrackVersionsModalHtml
 } from './modals.js';
 import { SonoraOfflineManager, formatBytesRu } from './offline.js';
+import { buildNavHash, parseNavHash, reconcileNavigationState } from './navigation.js';
 import { SonoraPlayer } from './player.js';
 import {
   ImplicitSignalType,
@@ -43,22 +44,22 @@ import {
 import { SonoraStorage } from './storage.js';
 
 const SVG = {
-  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
-  pause: '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>',
-  next: '<svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>',
-  prev: '<svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>',
-  more: '<svg viewBox="0 0 24 24"><path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>',
-  heart: '<svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>',
-  heartOutline: '<svg viewBox="0 0 24 24"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>',
-  shuffle: '<svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>',
-  repeat: '<svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>',
-  repeatOne: '<svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z"/></svg>',
-  chevronDown: '<svg viewBox="0 0 24 24"><path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/></svg>',
-  search: '<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79L20 21.49 21.49 20 15.5 14zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>',
-  plus: '<svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>',
-  refresh: '<svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>',
-  download: '<svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>',
-  checkCircle: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>'
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>',
+  more: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>',
+  heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>',
+  heartOutline: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>',
+  repeatOne: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z"/></svg>',
+  chevronDown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79L20 21.49 21.49 20 15.5 14zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>',
+  download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>',
+  checkCircle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>'
 };
 
 const GENRE_DISCOVERY_CARDS = [
@@ -95,6 +96,23 @@ function formatTotalDurationRu(tracks = []) {
 function getSafeThumb(trackOrUrl) {
   const url = typeof trackOrUrl === 'string' ? trackOrUrl : trackOrUrl?.thumbnailUrl;
   return sanitizeHttpsUrl(url) || 'icons/icon-192.png';
+}
+
+function safeLocalGet(key, fallback = null) {
+  try {
+    const val = globalThis.localStorage?.getItem(key);
+    return val ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeLocalSet(key, val) {
+  try {
+    globalThis.localStorage?.setItem(key, val);
+  } catch {
+    // Ignore Safari Private Mode or storage quota errors for non-critical UI flags
+  }
 }
 
 function sameTrackList(a = [], b = []) {
@@ -159,9 +177,18 @@ class SonoraApp {
       similarToFavoritesCache: [],
       alsoLikedCache: [],
       versionPoolTracks: [],
-      installDismissed: localStorage.getItem('sonora_ios_install_dismissed') === '1',
+      installDismissed: safeLocalGet('sonora_ios_install_dismissed') === '1',
       swUpdateWaiting: null,
-      appVersionLabel: 'PWA (GitHub Pages)'
+      swUpdateDismissed: false,
+      staleCacheInfo: {
+        totalBytes: 0,
+        staleBytes: 0,
+        staleTrackCount: 0,
+        orphanCount: 0,
+        formattedTotal: '0 КБ',
+        formattedStale: '0 КБ'
+      },
+      appVersionLabel: 'PWA (v1.8.0)'
     };
 
     this.renderedTracks = new Map();
@@ -181,13 +208,21 @@ class SonoraApp {
     this._playlistFilterTimer = null;
     this.swRegistration = null;
     this._homeLoadSeq = 0;
+    this._searchSeq = 0;
+    this._artistLoadSeq = 0;
+    this._pickerSearchSeq = 0;
+    this._suggestSeq = 0;
     this._lyricsTouchLockUntil = 0;
     this._batchOfflineController = null;
     this._suppressMiniClickUntil = 0;
     this._miniGesturesBound = false;
+    this._modalGesturesBound = false;
     this._lastSyncedActiveTrackId = null;
     this._lastSyncedIsPlaying = null;
     this._listObserver = null;
+    this._handlingPopState = false;
+    this._lastNavHash = '';
+    this._lastFocusedBeforeModal = null;
   }
 
   async init() {
@@ -198,8 +233,15 @@ class SonoraApp {
     this.state.isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
     this.state.pendingSyncCount = this.storage.getPendingSyncCount();
 
+    const initialRoute = parseNavHash(
+      typeof window !== 'undefined' ? window.location.hash : ''
+    );
+    if (initialRoute) {
+      Object.assign(this.state, initialRoute);
+    }
+
     // Hydrate cached home immediately before rendering so first paint is instant
-    const cachedHome = this.storage.getCachedHomeMood('ALL');
+    const cachedHome = this.storage.getCachedHomeMood(this.state.homeMood || 'ALL');
     if (cachedHome?.tracks?.length > 0) {
       this.state.homeTracks = cachedHome.tracks;
     }
@@ -219,15 +261,25 @@ class SonoraApp {
       }
     });
 
+    if (!this.player.currentTrack) {
+      this.state.playerExpanded = false;
+    }
+
+    this._reconcileViewState();
+    this._syncHistory({ replace: true });
     this.bindGlobalEvents();
     this.registerServiceWorker();
     this.renderBanner();
     this.render();
+    this._refreshStaleCacheStats();
 
     // Non-blocking background node discovery + SWR revalidation + offline sync flush
     if (this.state.isOnline) {
       this.api.warmUpPools().catch(() => {});
-      this.loadHomeMood('ALL');
+      this.loadHomeMood(this.state.homeMood || 'ALL');
+      if (this.state.activeTab === 'search' && this.state.searchQuery) {
+        this.runSearch(this.state.searchQuery, this.state.searchFilter);
+      }
       if (this.state.pendingSyncCount > 0) {
         this.flushSyncQueue();
       }
@@ -284,8 +336,10 @@ class SonoraApp {
       });
       navigator.serviceWorker.addEventListener('message', (event) => {
         if (event.data?.type === 'SONORA_SW_UPDATED' && event.data?.version) {
-          this.state.appVersionLabel = `Сборка ${String(event.data.version).slice(0, 7)}`;
-          if (this.state.activeTab === 'settings') this.renderMain();
+          this.state.appVersionLabel = `Сборка ${String(event.data.version).slice(0, 12)}`;
+          if (this.state.activeTab === 'settings' && this._canSafelyRerenderMain()) {
+            this.renderMain();
+          }
         }
       });
       navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -315,28 +369,32 @@ class SonoraApp {
 
     if (this.state.batchOfflineState) {
       const b = this.state.batchOfflineState;
+      const pct = Math.round((b.done / Math.max(1, b.total)) * 100);
       slot.innerHTML = `
         <div class="ios-banner">
           <div class="ios-banner-text">
             <div class="ios-banner-title">Оффлайн-загрузка: ${b.done} из ${b.total}</div>
             <div class="ios-banner-sub">${escapeHtml(b.currentTitle || 'Подготовка…')} ${b.percent > 0 ? `(${b.percent}%)` : ''}</div>
-            <div class="batch-progress-bar"><div class="batch-progress-fill" style="width:${Math.round((b.done / Math.max(1, b.total)) * 100)}%"></div></div>
+            <div class="batch-progress-bar"><div class="batch-progress-fill"></div></div>
           </div>
           <button type="button" class="btn-close-sm" data-action="cancel-batch-offline" aria-label="Отменить загрузку">✕</button>
         </div>
       `;
+      const fillEl = slot.querySelector('.batch-progress-fill');
+      if (fillEl) fillEl.style.width = `${pct}%`;
       return;
     }
 
-    if (this.state.swUpdateWaiting) {
+    if (this.state.swUpdateWaiting && !this.state.swUpdateDismissed) {
       slot.innerHTML = `
         <div class="ios-banner">
           <img src="icons/icon-192.png" alt="Sonora" class="ios-banner-icon" />
           <div class="ios-banner-text">
             <div class="ios-banner-title">Доступно обновление Sonora</div>
-            <div class="ios-banner-sub">Новая версия загружена с GitHub. Нажмите «Обновить» для применения.</div>
+            <div class="ios-banner-sub">Новая версия загружена. Нажмите «Обновить» для применения.</div>
           </div>
           <button type="button" class="btn-accent-sm" data-action="apply-sw-update">Обновить</button>
+          <button type="button" class="btn-close-sm" data-action="dismiss-sw-update" aria-label="Скрыть уведомление">✕</button>
         </div>
       `;
       return;
@@ -438,12 +496,14 @@ class SonoraApp {
   }
 
   async runSearch(query, filter = this.state.searchFilter) {
+    const seq = ++this._searchSeq;
     const clean = String(query ?? '').trim();
     this.state.searchQuery = clean;
     this.state.searchFilter = filter;
     this.state.searchError = '';
     this.state.selectedArtist = null;
     this.state.searchSuggestions = [];
+    this._syncHistory({ replace: true });
 
     if (filter === 'LOCAL') {
       this.state.searchLoading = false;
@@ -473,11 +533,15 @@ class SonoraApp {
     this.renderHeader();
     this.renderMain();
     await this.storage.recordSearchQuery(clean);
+    if (this._searchSeq !== seq) return;
 
     try {
-      this.state.searchResults = await this.api.search(clean, filter);
+      const results = await this.api.search(clean, filter);
+      if (this._searchSeq !== seq) return;
+      this.state.searchResults = Array.isArray(results) ? results : [];
       this.state.searchLoading = false;
     } catch (err) {
+      if (this._searchSeq !== seq) return;
       this.state.searchLoading = false;
       this.state.searchError = formatUserErrorRu(err, 'Ошибка поиска');
     }
@@ -489,6 +553,7 @@ class SonoraApp {
       this.showToast('Профиль артиста недоступен в оффлайн-режиме');
       return;
     }
+    const seq = ++this._artistLoadSeq;
     this.state.artistLoading = true;
     this.state.selectedArtist = {
       title: artistItem.title,
@@ -496,19 +561,24 @@ class SonoraApp {
       thumbnailUrl: artistItem.thumbnailUrl,
       tracks: []
     };
+    this._syncHistory();
     this.renderHeader();
     this.renderMain();
 
     try {
       const details = await this.api.getArtistDetails(artistItem);
+      if (this._artistLoadSeq !== seq || !this.state.selectedArtist) return;
       this.state.selectedArtist = details;
     } catch (err) {
+      if (this._artistLoadSeq !== seq) return;
       this.showToast(formatUserErrorRu(err, 'Не удалось загрузить профиль артиста'));
     } finally {
-      this.state.artistLoading = false;
-      if (this.state.activeTab === 'search') {
-        this.renderHeader();
-        this.renderMain();
+      if (this._artistLoadSeq === seq) {
+        this.state.artistLoading = false;
+        if (this.state.activeTab === 'search') {
+          this.renderHeader();
+          this.renderMain();
+        }
       }
     }
   }
@@ -632,7 +702,67 @@ class SonoraApp {
     }
   }
 
+  _canSafelyRerenderMain() {
+    const modalBackdrop = document.getElementById('modal-backdrop');
+    if (modalBackdrop && !modalBackdrop.classList.contains('hidden')) {
+      return false;
+    }
+    const active = document.activeElement;
+    if (
+      active &&
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable) &&
+      active.closest('#main-content')
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  _reconcileViewState() {
+    const info = reconcileNavigationState(this.state, this.storage.library.playlists);
+    if (!this.player?.currentTrack) {
+      this.state.playerExpanded = false;
+    }
+    return info;
+  }
+
+  _syncHistory({ replace = false } = {}) {
+    if (this._handlingPopState || typeof window === 'undefined' || !window.history) return;
+    const nextHash = buildNavHash(this.state);
+    this._lastNavHash = nextHash;
+    const currentHash = window.location.hash || '';
+    if (currentHash === nextHash && !replace) return;
+    const stateObj = {
+      sonoraNav: true,
+      hash: nextHash
+    };
+    try {
+      if (replace || !currentHash) {
+        window.history.replaceState(stateObj, '', nextHash);
+      } else {
+        window.history.pushState(stateObj, '', nextHash);
+      }
+    } catch {
+      // Ignore History API errors on restricted origins
+    }
+  }
+
+  async _refreshStaleCacheStats() {
+    try {
+      const info = await this.offline.getStaleCacheStats();
+      if (info) {
+        this.state.staleCacheInfo = info;
+        if (this.state.activeTab === 'settings' && this._canSafelyRerenderMain()) {
+          this.renderMain();
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
   render() {
+    this._reconcileViewState();
     this.renderHeader();
     this.renderTabBar();
     this.renderMain();
@@ -655,31 +785,19 @@ class SonoraApp {
   }
 
   renderHeader() {
+    const navInfo = this._reconcileViewState();
     const titleEl = document.getElementById('header-title');
     const actionsEl = document.getElementById('header-actions');
-    const titles = {
-      home: 'Главная',
-      search: 'Поиск',
-      library: 'Медиатека',
-      settings: 'Настройки'
-    };
     if (titleEl) {
-      if (this.state.activeTab === 'library' && this.state.selectedPlaylistId) {
-        const pl = this.storage.library.playlists.find((p) => p.id === this.state.selectedPlaylistId);
-        titleEl.textContent = pl ? pl.name : 'Плейлист';
-      } else if (this.state.activeTab === 'search' && this.state.selectedArtist) {
-        titleEl.textContent = this.state.selectedArtist.title;
-      } else {
-        titleEl.textContent = titles[this.state.activeTab] || 'Sonora';
-      }
+      titleEl.textContent = navInfo.title || 'Sonora';
     }
     if (!actionsEl) return;
 
     const netPill = this._renderNetworkPillHtml();
 
-    if (this.state.activeTab === 'library' && this.state.selectedPlaylistId) {
+    if (navInfo.backAction === 'close-playlist') {
       actionsEl.innerHTML = `${netPill}<button type="button" class="icon-pill-btn" data-action="close-playlist">Назад</button>`;
-    } else if (this.state.activeTab === 'search' && this.state.selectedArtist) {
+    } else if (navInfo.backAction === 'close-artist') {
       actionsEl.innerHTML = `${netPill}<button type="button" class="icon-pill-btn" data-action="close-artist">Назад</button>`;
     } else if (this.state.activeTab === 'library') {
       actionsEl.innerHTML = `
@@ -752,11 +870,12 @@ class SonoraApp {
     const prog = isDownloading ? this.offline.getProgress(track.id) : null;
     const dur = track.durationSeconds ? formatTime(track.durationSeconds) : '';
 
-    const trailingActions = playlistEditPid
+    const safeEditPid = playlistEditPid != null ? escapeHtml(String(playlistEditPid)) : '';
+    const trailingActions = safeEditPid
       ? `
-        ${idx > 0 ? `<button type="button" class="track-more-btn" data-action="pl-move-up" data-playlist-id="${playlistEditPid}" data-index="${idx}" aria-label="Выше">↑</button>` : ''}
-        ${idx + 1 < totalCount ? `<button type="button" class="track-more-btn" data-action="pl-move-down" data-playlist-id="${playlistEditPid}" data-index="${idx}" aria-label="Ниже">↓</button>` : ''}
-        <button type="button" class="track-more-btn danger-text" data-action="pl-remove-track" data-playlist-id="${playlistEditPid}" data-track-id="${escapeHtml(track.id)}" aria-label="Удалить">✕</button>
+        ${idx > 0 ? `<button type="button" class="track-more-btn" data-action="pl-move-up" data-playlist-id="${safeEditPid}" data-index="${idx}" aria-label="Выше">↑</button>` : ''}
+        ${idx + 1 < totalCount ? `<button type="button" class="track-more-btn" data-action="pl-move-down" data-playlist-id="${safeEditPid}" data-index="${idx}" aria-label="Ниже">↓</button>` : ''}
+        <button type="button" class="track-more-btn danger-text" data-action="pl-remove-track" data-playlist-id="${safeEditPid}" data-track-id="${escapeHtml(track.id)}" aria-label="Удалить">✕</button>
       `
       : `
         <button type="button" class="track-more-btn ${isFav ? 'fav-active' : ''}" data-action="toggle-favorite" data-track-id="${escapeHtml(track.id)}" aria-label="Нравится">
@@ -984,6 +1103,7 @@ class SonoraApp {
   }
 
   renderMain() {
+    this._reconcileViewState();
     const main = document.getElementById('main-content');
     if (!main) return;
     this.renderedTracks.clear();
@@ -1419,9 +1539,8 @@ class SonoraApp {
   renderLibraryHtml() {
     if (this.state.selectedPlaylistId) {
       const pl = this.storage.library.playlists.find((p) => p.id === this.state.selectedPlaylistId);
-      if (!pl) {
-        this.state.selectedPlaylistId = null;
-      } else {
+      if (pl) {
+        const safePid = escapeHtml(String(pl.id));
         const durLabel = formatTotalDurationRu(pl.tracks);
         const offlineCount = pl.tracks.filter((t) => this.offline.isDownloaded(t.id)).length;
         const statsParts = [`${pl.tracks.length} треков`];
@@ -1448,35 +1567,35 @@ class SonoraApp {
             <div class="action-pills-row">
               ${
                 pl.tracks.length > 0
-                  ? `<button type="button" class="btn-accent-sm" data-action="play-playlist" data-playlist-id="${pl.id}">Слушать</button>
-                     <button type="button" class="icon-pill-btn" data-action="shuffle-playlist" data-playlist-id="${pl.id}">Перемешать</button>
-                     <button type="button" class="icon-pill-btn" data-action="queue-playlist" data-playlist-id="${pl.id}">В очередь</button>
-                     <button type="button" class="icon-pill-btn" data-action="download-playlist-offline" data-playlist-id="${pl.id}">${SVG.download}<span>Оффлайн</span></button>
-                     <button type="button" class="icon-pill-btn" data-action="share-playlist" data-playlist-id="${pl.id}">Поделиться</button>`
+                  ? `<button type="button" class="btn-accent-sm" data-action="play-playlist" data-playlist-id="${safePid}">Слушать</button>
+                     <button type="button" class="icon-pill-btn" data-action="shuffle-playlist" data-playlist-id="${safePid}">Перемешать</button>
+                     <button type="button" class="icon-pill-btn" data-action="queue-playlist" data-playlist-id="${safePid}">В очередь</button>
+                     <button type="button" class="icon-pill-btn" data-action="download-playlist-offline" data-playlist-id="${safePid}">${SVG.download}<span>Оффлайн</span></button>
+                     <button type="button" class="icon-pill-btn" data-action="share-playlist" data-playlist-id="${safePid}">Поделиться</button>`
                   : ''
               }
-              <button type="button" class="icon-pill-btn" data-action="open-add-tracks-picker" data-playlist-id="${pl.id}">+ Добавить</button>
+              <button type="button" class="icon-pill-btn" data-action="open-add-tracks-picker" data-playlist-id="${safePid}">+ Добавить</button>
               ${
                 pl.youtubePlaylistId
-                  ? `<button type="button" class="icon-pill-btn" data-action="sync-youtube-playlist" data-playlist-id="${pl.id}">Обновить из YT</button>`
+                  ? `<button type="button" class="icon-pill-btn" data-action="sync-youtube-playlist" data-playlist-id="${safePid}">Обновить из YT</button>`
                   : ''
               }
               ${
                 pl.tracks.length > 1
                   ? `<button type="button" class="icon-pill-btn ${this.state.playlistEditMode ? 'active-pill' : ''}" data-action="toggle-playlist-edit">Порядок</button>
-                     <button type="button" class="icon-pill-btn" data-action="dedupe-playlist" data-playlist-id="${pl.id}">Дубликаты</button>`
+                     <button type="button" class="icon-pill-btn" data-action="dedupe-playlist" data-playlist-id="${safePid}">Дубликаты</button>`
                   : ''
               }
-              <button type="button" class="icon-pill-btn" data-action="open-rename-playlist" data-playlist-id="${pl.id}">Изменить</button>
-              <button type="button" class="icon-pill-btn danger-text" data-action="confirm-delete-playlist" data-playlist-id="${pl.id}">Удалить</button>
+              <button type="button" class="icon-pill-btn" data-action="open-rename-playlist" data-playlist-id="${safePid}">Изменить</button>
+              <button type="button" class="icon-pill-btn danger-text" data-action="confirm-delete-playlist" data-playlist-id="${safePid}">Удалить</button>
             </div>
             ${
               pl.tracks.length > 1
                 ? `<div class="chips-row mt-12">
-                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${pl.id}" data-sort="TITLE">Сорт: А–Я</button>
-                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${pl.id}" data-sort="ARTIST">Артист</button>
-                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${pl.id}" data-sort="DURATION">Длительность</button>
-                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${pl.id}" data-sort="REVERSE">Перевернуть</button>
+                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${safePid}" data-sort="TITLE">Сорт: А–Я</button>
+                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${safePid}" data-sort="ARTIST">Артист</button>
+                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${safePid}" data-sort="DURATION">Длительность</button>
+                     <button type="button" class="chip-btn" data-action="sort-playlist" data-playlist-id="${safePid}" data-sort="REVERSE">Перевернуть</button>
                    </div>`
                 : ''
             }
@@ -1524,7 +1643,7 @@ class SonoraApp {
                 .map((pl) => {
                   const dur = formatTotalDurationRu(pl.tracks);
                   return `
-                <button type="button" class="track-row" data-action="open-playlist" data-playlist-id="${pl.id}">
+                <button type="button" class="track-row" data-action="open-playlist" data-playlist-id="${escapeHtml(String(pl.id))}">
                   ${this._renderCollageHtml(pl.tracks, 'track-thumb')}
                   <div class="track-meta">
                     <div class="track-title">${escapeHtml(pl.name)}</div>
@@ -1757,6 +1876,17 @@ class SonoraApp {
             <div class="setting-sub">${offlineStats.count} треков • ${offlineStats.formattedSize}</div>
           </div>
           <span class="setting-value">Открыть ›</span>
+        </button>
+        <button type="button" class="setting-row" data-action="clear-stale-cache">
+          <div>
+            <div class="setting-label">Устаревший и временный кэш</div>
+            <div class="setting-sub">Занято: ${escapeHtml(this.state.staleCacheInfo?.formattedStale || '0 КБ')} • лента и незакреплённые треки (&gt;30 дн.)</div>
+          </div>
+          <span class="setting-value">${
+            (this.state.staleCacheInfo?.staleBytes || 0) > 0 || (this.state.staleCacheInfo?.orphanCount || 0) > 0
+              ? 'Очистить ›'
+              : 'Чисто'
+          }</span>
         </button>
         ${
           offlineStats.count > 0
@@ -1995,7 +2125,7 @@ class SonoraApp {
     mini.dataset.subText = subText;
     mini.dataset.playing = snap.isPlaying ? '1' : '0';
     mini.innerHTML = `
-      <div class="mini-progress-track"><div class="mini-progress-fill" style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="mini-progress-track"><div class="mini-progress-fill"></div></div>
       <div class="mini-body">
         <button type="button" class="mini-open-btn" data-action="open-full-player">
           <img src="${escapeHtml(getSafeThumb(track))}" alt="" class="mini-thumb" />
@@ -2014,22 +2144,25 @@ class SonoraApp {
         </div>
       </div>
     `;
+    const newFill = mini.querySelector('.mini-progress-fill');
+    if (newFill) newFill.style.width = `${pct.toFixed(1)}%`;
   }
 
-  openPlayerSheet() {
+  openPlayerSheet({ fromPopState = false } = {}) {
     clearTimeout(this._sheetCloseTimer);
     this.state.playerExpanded = true;
+    if (!fromPopState) this._syncHistory();
     this.renderPlayerSheet({ animateEnter: true });
   }
 
-  closePlayerSheet() {
+  closePlayerSheet({ fromPopState = false } = {}) {
     const sheet = document.getElementById('player-sheet');
+    this.state.playerExpanded = false;
+    if (!fromPopState) this._syncHistory();
     if (!sheet || sheet.classList.contains('hidden')) {
-      this.state.playerExpanded = false;
       return;
     }
     clearTimeout(this._sheetCloseTimer);
-    this.state.playerExpanded = false;
     sheet.classList.remove('is-entering');
     sheet.classList.add('is-closing');
     this._sheetCloseTimer = setTimeout(() => {
@@ -2387,6 +2520,7 @@ class SonoraApp {
           clearTimeout(this._sheetCloseTimer);
           this._sheetCloseTimer = setTimeout(() => {
             this.state.playerExpanded = false;
+            this._syncHistory();
             sheet.style.transition = '';
             sheet.style.transform = '';
             sheet.style.opacity = '';
@@ -2436,23 +2570,184 @@ class SonoraApp {
     }
   }
 
+  _getModalFocusableElements(sheet) {
+    if (!sheet) return [];
+    const selector =
+      'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
+    return Array.from(sheet.querySelectorAll(selector)).filter((el) => {
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+      return !style || (style.display !== 'none' && style.visibility !== 'hidden');
+    });
+  }
+
+  _bindModalGestures(sheet) {
+    if (!sheet || this._modalGesturesBound) return;
+    this._modalGesturesBound = true;
+
+    let startX = 0;
+    let startY = 0;
+    let startAt = 0;
+    let dy = 0;
+    let locked = null;
+    let dragging = false;
+
+    const resetSheet = (animate = true) => {
+      sheet.style.transition = animate ? 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease' : 'none';
+      sheet.style.transform = '';
+      sheet.style.opacity = '';
+    };
+
+    sheet.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length !== 1) return;
+        const t = e.target;
+        if (t?.closest('input, textarea, select')) return;
+        const innerList = t?.closest('.picker-list-wrap');
+        if (innerList && innerList.scrollTop > 2) return;
+        if (sheet.scrollTop > 2) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        startAt = Date.now();
+        dy = 0;
+        locked = null;
+        dragging = true;
+        sheet.style.transition = 'none';
+      },
+      { passive: true }
+    );
+
+    sheet.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!dragging || e.touches.length !== 1) return;
+        const curDx = e.touches[0].clientX - startX;
+        const curDy = e.touches[0].clientY - startY;
+        if (!locked) {
+          if (Math.abs(curDy) < 8 && Math.abs(curDx) < 8) return;
+          locked = curDy > 0 && Math.abs(curDy) > Math.abs(curDx) * 1.15 ? 'v' : 'h';
+        }
+        if (locked !== 'v') return;
+        if (curDy <= 0) {
+          dy = 0;
+          sheet.style.transform = '';
+          return;
+        }
+        if (e.cancelable) e.preventDefault();
+        dy = curDy;
+        sheet.style.transform = `translate3d(0, ${dy}px, 0)`;
+        sheet.style.opacity = String(Math.max(0.55, 1 - dy / 420));
+      },
+      { passive: false }
+    );
+
+    const finishDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      if (locked !== 'v' || dy <= 0) {
+        resetSheet(false);
+        return;
+      }
+      const elapsed = Math.max(1, Date.now() - startAt);
+      const velocity = dy / elapsed;
+      if (dy > 90 || (dy > 42 && velocity > 0.45)) {
+        resetSheet(false);
+        this.closeModal();
+      } else {
+        resetSheet(true);
+      }
+      dy = 0;
+      locked = null;
+    };
+
+    sheet.addEventListener('touchend', finishDrag, { passive: true });
+    sheet.addEventListener('touchcancel', finishDrag, { passive: true });
+  }
+
   openModal(html) {
     const backdrop = document.getElementById('modal-backdrop');
     const sheet = document.getElementById('modal-sheet');
     if (!backdrop || !sheet) return;
+    const wasClosed = backdrop.classList.contains('hidden');
     clearTimeout(this._modalCloseTimer);
+
+    if (wasClosed) {
+      this._lastFocusedBeforeModal =
+        document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+      if (!this._handlingPopState && typeof window !== 'undefined' && window.history && !window.history.state?.sonoraModal) {
+        try {
+          window.history.pushState(
+            {
+              sonoraNav: true,
+              sonoraModal: true,
+              hash: window.location.hash || this._lastNavHash || '#tab=home'
+            },
+            '',
+            window.location.hash || undefined
+          );
+        } catch {
+          // Ignore History API errors
+        }
+      }
+    }
+
+    document.documentElement.classList.add('modal-scroll-locked');
+    document.body.classList.add('modal-scroll-locked');
     backdrop.classList.remove('closing', 'hidden');
-    sheet.innerHTML = html;
+
+    sheet.style.transform = '';
+    sheet.style.opacity = '';
+    sheet.innerHTML = `<div class="modal-grabber" aria-hidden="true"></div>${html}`;
+    sheet.querySelectorAll('[data-width-pct]').forEach((bar) => {
+      const pct = Math.max(0, Math.min(100, Number(bar.dataset.widthPct) || 0));
+      bar.style.width = `${pct}%`;
+    });
+    this._bindModalGestures(sheet);
+
+    const activeInsideModal = Boolean(document.activeElement && sheet.contains(document.activeElement));
+    if (wasClosed || !activeInsideModal) {
+      const focusable = this._getModalFocusableElements(sheet);
+      const target =
+        sheet.querySelector('[autofocus], input:not([type="hidden"]), textarea') || focusable[0] || sheet;
+      if (target === sheet && !sheet.hasAttribute('tabindex')) {
+        sheet.setAttribute('tabindex', '-1');
+      }
+      requestAnimationFrame(() => target?.focus?.({ preventScroll: true }));
+    }
   }
 
-  closeModal() {
+  closeModal({ fromPopState = false } = {}) {
     const backdrop = document.getElementById('modal-backdrop');
     if (!backdrop || backdrop.classList.contains('hidden')) return;
     clearTimeout(this._modalCloseTimer);
+    document.documentElement.classList.remove('modal-scroll-locked');
+    document.body.classList.remove('modal-scroll-locked');
+
+    if (!fromPopState && !this._handlingPopState && typeof window !== 'undefined' && window.history?.state?.sonoraModal) {
+      try {
+        window.history.replaceState(
+          {
+            sonoraNav: true,
+            hash: window.location.hash || this._lastNavHash || '#tab=home'
+          },
+          '',
+          window.location.hash || undefined
+        );
+      } catch {
+        // Ignore History API errors
+      }
+    }
+
+    const restoreTarget = this._lastFocusedBeforeModal;
+    this._lastFocusedBeforeModal = null;
+
     backdrop.classList.add('closing');
     this._modalCloseTimer = setTimeout(() => {
       backdrop.classList.add('hidden');
       backdrop.classList.remove('closing');
+      if (restoreTarget && restoreTarget.isConnected) {
+        restoreTarget.focus?.({ preventScroll: true });
+      }
     }, 180);
   }
 
@@ -2498,19 +2793,114 @@ class SonoraApp {
       true
     );
 
-    // Desktop keyboard shortcuts (Space play/pause, arrows seek/skip, Escape close modals)
-    document.addEventListener('keydown', (e) => {
-      const tag = e.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+    const updateNavbarScroll = () => {
+      document.getElementById('ios-navbar')?.classList.toggle('scrolled', (window.scrollY || 0) > 4);
+    };
+    window.addEventListener('scroll', updateNavbarScroll, { passive: true });
+    updateNavbarScroll();
+
+    const syncKeyboardState = () => {
+      const active = document.activeElement;
+      const inEditable =
+        active &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable) &&
+        !active.closest('#modal-sheet');
+      const vvShrink =
+        typeof window !== 'undefined' &&
+        window.visualViewport &&
+        window.innerHeight - window.visualViewport.height > 120;
+      document.getElementById('app')?.classList.toggle('keyboard-open', Boolean(inEditable || vvShrink));
+    };
+    document.addEventListener('focusin', syncKeyboardState);
+    document.addEventListener('focusout', () => setTimeout(syncKeyboardState, 60));
+    window.visualViewport?.addEventListener('resize', syncKeyboardState);
+
+    window.addEventListener('popstate', () => {
+      const modalOpen = !document.getElementById('modal-backdrop')?.classList.contains('hidden');
+      if (modalOpen) {
+        this._handlingPopState = true;
+        this.closeModal({ fromPopState: true });
+        this._handlingPopState = false;
         return;
       }
+
+      const route = parseNavHash(window.location.hash);
+      if (this.state.playerExpanded && !route?.playerExpanded) {
+        this._handlingPopState = true;
+        this.closePlayerSheet({ fromPopState: true });
+        this._handlingPopState = false;
+        return;
+      }
+
+      const target = route || { activeTab: 'home' };
+      const prevQuery = this.state.searchQuery;
+      this._handlingPopState = true;
+      try {
+        this.state.activeTab = target.activeTab || 'home';
+        this.state.homeMood = target.homeMood || 'ALL';
+        this.state.librarySubtab = target.librarySubtab || 'playlists';
+        this.state.selectedPlaylistId = target.selectedPlaylistId ?? null;
+        this.state.searchFilter = target.searchFilter || 'TRACKS';
+        this.state.searchQuery = target.searchQuery ?? '';
+        this.state.selectedArtist = null;
+        this.state.artistLoading = false;
+        this.state.playlistFilter = '';
+        this.state.playlistEditMode = false;
+
+        if (target.playerExpanded && this.player?.currentTrack) {
+          this.openPlayerSheet({ fromPopState: true });
+        } else if (this.state.playerExpanded) {
+          this.closePlayerSheet({ fromPopState: true });
+        }
+
+        if (this.state.activeTab === 'search' && this.state.searchQuery && this.state.searchQuery !== prevQuery) {
+          this.runSearch(this.state.searchQuery, this.state.searchFilter);
+        } else {
+          this.render();
+        }
+      } finally {
+        this._handlingPopState = false;
+      }
+    });
+
+    // Desktop keyboard shortcuts (Escape, modal Tab focus trap, Space play/pause, arrows seek/skip)
+    document.addEventListener('keydown', (e) => {
       const modalOpen = !document.getElementById('modal-backdrop')?.classList.contains('hidden');
       if (e.key === 'Escape') {
         if (modalOpen) {
+          e.preventDefault();
           this.closeModal();
         } else if (this.state.playerExpanded) {
+          e.preventDefault();
           this.closePlayerSheet();
         }
+        return;
+      }
+
+      if (modalOpen && e.key === 'Tab') {
+        const sheet = document.getElementById('modal-sheet');
+        const focusable = this._getModalFocusableElements(sheet);
+        if (focusable.length === 0) {
+          e.preventDefault();
+          sheet?.focus?.();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !sheet?.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !sheet?.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
         return;
       }
       if (modalOpen || !this.player?.currentTrack) return;
@@ -2532,15 +2922,41 @@ class SonoraApp {
 
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.state.activeTab = btn.dataset.tab;
-        if (this.state.activeTab !== 'library') {
-          this.state.selectedPlaylistId = null;
-          this.state.playlistEditMode = false;
+        const targetTab = btn.dataset.tab;
+        if (!targetTab) return;
+        const wasSameTab = this.state.activeTab === targetTab;
+        if (!document.getElementById('modal-backdrop')?.classList.contains('hidden')) {
+          this.closeModal();
         }
-        if (this.state.activeTab !== 'search') this.state.selectedArtist = null;
-        this.renderHeader();
-        this.renderTabBar();
-        this.renderMain();
+        if (this.state.playerExpanded) {
+          this.closePlayerSheet({ fromPopState: true });
+        }
+
+        if (wasSameTab) {
+          if (targetTab === 'search') {
+            this.state.selectedArtist = null;
+            this.state.artistLoading = false;
+            this.state.searchQuery = '';
+            this.state.searchResults = [];
+            this.state.searchSuggestions = [];
+            this.state.searchError = '';
+          } else if (targetTab === 'library') {
+            this.state.selectedPlaylistId = null;
+            this.state.playlistFilter = '';
+            this.state.playlistEditMode = false;
+            this.state.librarySubtab = 'playlists';
+          }
+          window.scrollTo?.({ top: 0, behavior: 'smooth' });
+        } else {
+          this.state.activeTab = targetTab;
+          this.state.selectedPlaylistId = null;
+          this.state.playlistFilter = '';
+          this.state.playlistEditMode = false;
+          this.state.selectedArtist = null;
+          this.state.artistLoading = false;
+        }
+        this._syncHistory();
+        this.render();
       });
     });
 
@@ -2553,7 +2969,7 @@ class SonoraApp {
       this.api.clearHealthCooldowns?.();
       this.renderHeader();
       this.renderBanner();
-      if (this.state.activeTab === 'settings') this.renderMain();
+      if (this.state.activeTab === 'settings' && this._canSafelyRerenderMain()) this.renderMain();
       this.showToast('Подключение восстановлено');
       this.flushSyncQueue();
       if (this.state.homeTracks.length === 0) {
@@ -2565,7 +2981,7 @@ class SonoraApp {
       this.state.isOnline = false;
       this.renderHeader();
       this.renderBanner();
-      if (this.state.activeTab === 'settings') this.renderMain();
+      if (this.state.activeTab === 'settings' && this._canSafelyRerenderMain()) this.renderMain();
       this.showToast('Нет сети — работает оффлайн-режим');
     });
 
@@ -2717,14 +3133,28 @@ class SonoraApp {
     });
 
     document.getElementById('backup-file-input')?.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      const text = await file.text();
-      if (BackupCipher.isEncryptedBackup(text)) {
-        this.openDecryptBackupModal(text);
-      } else {
-        await this.finishBackupImport(text);
+      const inputEl = e.target;
+      const file = inputEl.files?.[0];
+      try {
+        if (!file) return;
+        if (file.size > 15 * 1024 * 1024) {
+          this.showToast('Файл слишком большой (максимум 15 МБ)');
+          return;
+        }
+        const text = await file.text();
+        if (!text || !text.trim()) {
+          this.showToast('Выбранный файл пустой');
+          return;
+        }
+        if (BackupCipher.isEncryptedBackup(text)) {
+          this.openDecryptBackupModal(text);
+        } else {
+          await this.finishBackupImport(text);
+        }
+      } catch (err) {
+        this.showToast(formatUserErrorRu(err, 'Не удалось прочитать файл резервной копии'));
+      } finally {
+        inputEl.value = '';
       }
     });
 
@@ -2735,11 +3165,15 @@ class SonoraApp {
 
       if (action === 'dismiss-install') {
         this.state.installDismissed = true;
-        localStorage.setItem('sonora_ios_install_dismissed', '1');
+        safeLocalSet('sonora_ios_install_dismissed', '1');
+        this.renderBanner();
+      } else if (action === 'dismiss-sw-update') {
+        this.state.swUpdateDismissed = true;
         this.renderBanner();
       } else if (action === 'apply-sw-update') {
         this.state.swUpdateWaiting?.postMessage({ type: 'SKIP_WAITING' });
       } else if (action === 'check-sw-update') {
+        this.state.swUpdateDismissed = false;
         if (!this.swRegistration) {
           this.showToast('Автообновление активно на HTTPS (GitHub Pages)');
         } else {
@@ -2756,6 +3190,7 @@ class SonoraApp {
         }
       } else if (action === 'select-mood') {
         this.loadHomeMood(btn.dataset.mood);
+        this._syncHistory({ replace: true });
       } else if (action === 'retry-home') {
         this.loadHomeMood(this.state.homeMood, { forceFresh: true });
       } else if (action === 'play-all-home') {
@@ -2783,6 +3218,7 @@ class SonoraApp {
       } else if (action === 'goto-history') {
         this.state.activeTab = 'library';
         this.state.librarySubtab = 'history';
+        this._syncHistory();
         this.render();
       } else if (action === 'play-track') {
         const track = this.renderedTracks.get(btn.dataset.trackId);
@@ -2821,6 +3257,7 @@ class SonoraApp {
         if (item) this.openArtistView(item);
       } else if (action === 'close-artist') {
         this.state.selectedArtist = null;
+        this._syncHistory();
         this.renderHeader();
         this.renderMain();
       } else if (action === 'play-artist-all') {
@@ -2834,22 +3271,26 @@ class SonoraApp {
         }
       } else if (action === 'set-library-subtab') {
         this.state.librarySubtab = btn.dataset.subtab;
+        this._syncHistory();
         this.renderMain();
       } else if (action === 'open-offline-tab') {
         this.state.activeTab = 'library';
         this.state.selectedPlaylistId = null;
         this.state.librarySubtab = 'offline';
+        this._syncHistory();
         this.render();
       } else if (action === 'open-playlist') {
         this.state.selectedPlaylistId = Number(btn.dataset.playlistId);
         this.state.playlistFilter = '';
         this.state.playlistEditMode = false;
+        this._syncHistory();
         this.renderHeader();
         this.renderMain();
       } else if (action === 'close-playlist') {
         this.state.selectedPlaylistId = null;
         this.state.playlistFilter = '';
         this.state.playlistEditMode = false;
+        this._syncHistory();
         this.renderHeader();
         this.renderMain();
       } else if (action === 'load-more-tracks') {
@@ -2958,7 +3399,9 @@ class SonoraApp {
         this.storage.deletePlaylist(pid).then(() => {
           this.closeModal();
           this.state.selectedPlaylistId = null;
+          this._syncHistory({ replace: true });
           this.render();
+          this._refreshStaleCacheStats();
           this.showToast('Плейлист удалён');
         });
       } else if (action === 'play-favorites') {
@@ -2981,8 +3424,15 @@ class SonoraApp {
         }
       } else if (action === 'clear-offline-cache') {
         this.offline.clearAll().then(() => {
+          this._refreshStaleCacheStats();
           this.renderMain();
           this.showToast('Оффлайн-кэш очищен');
+        });
+      } else if (action === 'clear-stale-cache') {
+        this.offline.clearStaleCache().then((removed) => {
+          this._refreshStaleCacheStats();
+          this.renderMain();
+          this.showToast(removed > 0 ? `Устаревший кэш очищен (${removed})` : 'Временный кэш очищен');
         });
       } else if (action === 'play-history') {
         const hist = this.storage.library.history;
@@ -3401,7 +3851,9 @@ class SonoraApp {
     const onOfflineTab = this.state.activeTab === 'library' && this.state.librarySubtab === 'offline';
     if (this.offline.isDownloaded(track.id)) {
       await this.offline.removeTrack(track.id);
+      await this.player?.handleActiveOfflineTrackRemoved?.(track.id);
       this._syncTrackOfflineUi(track.id);
+      this._refreshStaleCacheStats();
       if (onOfflineTab) this.renderMain();
       this.showToast('Трек удалён из оффлайн-кэша');
       return;
@@ -3567,6 +4019,7 @@ class SonoraApp {
   }
 
   async runPickerSearch(playlistId, query) {
+    const seq = ++this._pickerSearchSeq;
     const q = String(query || '').trim();
     this.state.pickerState = {
       playlistId,
@@ -3579,12 +4032,16 @@ class SonoraApp {
     if (!q) return;
     try {
       const items = await this.api.search(q, 'TRACKS');
+      if (this._pickerSearchSeq !== seq) return;
       this.state.pickerState.results = items.filter((i) => i.type === 'track');
     } catch (err) {
+      if (this._pickerSearchSeq !== seq) return;
       this.showToast(formatUserErrorRu(err, 'Ошибка поиска'));
     } finally {
-      this.state.pickerState.loading = false;
-      this.renderPickerModal();
+      if (this._pickerSearchSeq === seq) {
+        this.state.pickerState.loading = false;
+        this.renderPickerModal();
+      }
     }
   }
 
@@ -4002,7 +4459,7 @@ class SonoraApp {
       this.state.pendingSyncCount = this.storage.getPendingSyncCount();
       this.renderHeader();
       this.renderBanner();
-      if (this.state.activeTab === 'library' || this.state.activeTab === 'settings') {
+      if ((this.state.activeTab === 'library' || this.state.activeTab === 'settings') && this._canSafelyRerenderMain()) {
         this.renderMain();
       }
       if (syncedCount > 0) {
@@ -4017,6 +4474,11 @@ class SonoraApp {
       this.showToast('Информация об исполнителе недоступна');
       return;
     }
+    if (!this.state.isOnline) {
+      this.showToast('Профиль артиста недоступен в оффлайн-режиме');
+      return;
+    }
+    const seq = ++this._artistLoadSeq;
     this.state.activeTab = 'search';
     this.state.selectedPlaylistId = null;
     this.state.searchFilter = 'ARTISTS';
@@ -4028,12 +4490,14 @@ class SonoraApp {
       thumbnailUrl: '',
       tracks: []
     };
+    this._syncHistory();
     this.renderHeader();
     this.renderTabBar();
     this.renderMain();
 
     try {
       const artists = await this.api.search(cleanName, 'ARTISTS').catch(() => []);
+      if (this._artistLoadSeq !== seq || !this.state.selectedArtist) return;
       const exact =
         artists.find((a) => a.title?.toLowerCase() === cleanName.toLowerCase()) ||
         artists[0] ||
@@ -4046,9 +4510,11 @@ class SonoraApp {
         };
       await this.openArtistView(exact);
     } catch {
-      this.state.artistLoading = false;
-      this.renderHeader();
-      this.renderMain();
+      if (this._artistLoadSeq === seq) {
+        this.state.artistLoading = false;
+        this.renderHeader();
+        this.renderMain();
+      }
     }
   }
 

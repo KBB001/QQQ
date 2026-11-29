@@ -295,7 +295,9 @@ export function formatUserErrorRu(err, fallback = 'Произошла ошибк
   if (typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false) {
     return 'Нет подключения к интернету. Доступна музыка из оффлайн-кэша.';
   }
-  const msg = String(err?.message ?? err ?? '').trim();
+  const name = String(err?.name ?? '').trim();
+  const rawMsg = String(err?.message ?? err ?? '').trim();
+  const msg = name && !rawMsg.includes(name) ? `${name}: ${rawMsg}`.trim() : rawMsg;
   if (!msg) return fallback;
   if (/AbortError|aborted|timed?\s*out/i.test(msg)) {
     return 'Сервер отвечает слишком долго. Попробуйте повторить запрос.';
@@ -325,7 +327,10 @@ export function formatUserErrorRu(err, fallback = 'Произошла ошибк
   if (/HTTP 403|Forbidden/i.test(msg)) {
     return 'Доступ ограничен внешним сервисом.';
   }
-  if (/HTTP 429|quota|rate limit/i.test(msg)) {
+  if (/QuotaExceededError|exceeded the quota|storage.*full|недостаточно памяти/i.test(msg)) {
+    return 'Недостаточно памяти устройства для хранения данных. Освободите место в Настройках.';
+  }
+  if (/HTTP 429|rate limit|\bquota\b/i.test(msg)) {
     return 'Слишком много запросов. Подождите немного и повторите.';
   }
   if (/HTTP 5\d\d/i.test(msg)) {
@@ -394,10 +399,43 @@ export function sanitizeTrack(raw) {
   };
 }
 
+const EXPECTED_BACKUP_KEYS = [
+  'favorites',
+  'playlists',
+  'history',
+  'searchHistory',
+  'settings',
+  'playback',
+  'equalizer',
+  'trackStats',
+  'affinities',
+  'version',
+  'exportedAt'
+];
+
 export function normalizeBackupPayload(rawJson) {
-  const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error('Некорректный JSON резервной копии');
+  let parsed;
+  if (typeof rawJson === 'string') {
+    const trimmed = rawJson.trim();
+    if (!trimmed) {
+      throw new Error('Файл резервной копии пуст');
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error('Некорректный JSON резервной копии');
+    }
+  } else {
+    parsed = rawJson;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Некорректный формат резервной копии');
+  }
+  const hasSonoraKey = EXPECTED_BACKUP_KEYS.some((k) =>
+    Object.prototype.hasOwnProperty.call(parsed, k)
+  );
+  if (!hasSonoraKey) {
+    throw new Error('Файл не похож на резервную копию Sonora');
   }
   const sanitizeList = (list) =>
     Array.isArray(list) ? list.map(sanitizeTrack).filter(Boolean) : [];

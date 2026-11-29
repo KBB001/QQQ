@@ -25,8 +25,16 @@ import {
   selectBestIosAudioStream,
   SonoraApi
 } from '../src/api.js';
-import { buildAccountAuthModalHtml } from '../src/modals.js';
+import {
+  buildAccountAuthModalHtml,
+  buildAddToPlaylistModalHtml,
+  buildAddTracksPickerModalHtml,
+  buildDeletePlaylistModalHtml,
+  buildRenamePlaylistModalHtml
+} from '../src/modals.js';
+import { buildNavHash, parseNavHash, reconcileNavigationState } from '../src/navigation.js';
 import { SonoraOfflineManager, buildSafeAudioFilename, formatBytesRu } from '../src/offline.js';
+import { SonoraPlayer } from '../src/player.js';
 import {
   ImplicitSignalType,
   MoodCategory,
@@ -1815,4 +1823,395 @@ test('SonoraPlayer purges corrupt offline cache on NotSupportedError and falls b
   assert.equal(player.isOfflineSource, false);
   assert.equal(mockAudio.src, 'https://inv.example/latest_version?id=kzPlay12345&itag=140&local=true');
   assert.ok(!errors.some((m) => m.includes('Failed to load because no supported source')));
+});
+
+test('B-1 & B-2: sw.js uses concrete CACHE_VERSION/CACHE_REV and SHELL_ASSETS covers every src/*.js import', async () => {
+  const swPath = path.resolve(import.meta.dirname, '../sw.js');
+  const swText = await fs.readFile(swPath, 'utf8');
+  assert.equal(swText.includes('__BUILD_VERSION__'), false);
+  assert.match(swText, /const CACHE_VERSION = 'v\d+\.\d+\.\d+';/);
+  assert.match(swText, /const CACHE_REV = '[^']+';/);
+
+  const assetsMatch = swText.match(/const SHELL_ASSETS = \[([\s\S]*?)\];/);
+  assert.ok(assetsMatch);
+  const assets = Array.from(assetsMatch[1].matchAll(/'([^']+)'/g), (m) => m[1]);
+  const assetSet = new Set(assets);
+
+  const rootDir = path.resolve(import.meta.dirname, '..');
+  for (const rel of assets) {
+    const target = rel === './' ? path.join(rootDir, 'index.html') : path.join(rootDir, rel.replace(/^\.\//, ''));
+    await fs.access(target);
+  }
+
+  const srcDir = path.join(rootDir, 'src');
+  const srcFiles = (await fs.readdir(srcDir)).filter((name) => name.endsWith('.js'));
+  for (const file of srcFiles) {
+    const relModule = `./src/${file}`;
+    assert.ok(assetSet.has(relModule), `Missing ${relModule} in sw.js SHELL_ASSETS`);
+    const content = await fs.readFile(path.join(srcDir, file), 'utf8');
+    const imports = Array.from(content.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g), (m) => m[1]);
+    for (const imp of imports) {
+      const resolved = `./src/${imp.replace(/^\.\//, '')}`;
+      assert.ok(assetSet.has(resolved), `Imported module ${resolved} (from ${file}) missing from SHELL_ASSETS`);
+    }
+  }
+});
+
+test('B-3: playlist names and IDs with HTML injection characters are escaped in modals and zero inline style= attrs exist', async () => {
+  const maliciousPlaylist = {
+    id: 'pl" onclick="alert(1)',
+    name: '<script>alert("xss")</script> & Рок',
+    description: '"><img src=x onerror=alert(1)>',
+    tracks: [{ id: 'vid12345678', title: 'Track <b>1</b>', artist: 'Artist & Co' }]
+  };
+  const track = maliciousPlaylist.tracks[0];
+
+  const htmlSamples = [
+    buildRenamePlaylistModalHtml(maliciousPlaylist),
+    buildDeletePlaylistModalHtml(maliciousPlaylist),
+    buildAddToPlaylistModalHtml(track, [maliciousPlaylist]),
+    buildAddTracksPickerModalHtml({
+      playlistId: maliciousPlaylist.id,
+      tab: 'favorites',
+      query: '',
+      results: [],
+      loading: false,
+      playlistTrackIds: new Set(['vid12345678']),
+      favorites: [track],
+      history: [],
+      registerTrack: () => {},
+      getSafeThumb: () => 'https://example.com/thumb.jpg'
+    })
+  ];
+
+  for (const html of htmlSamples) {
+    assert.equal(html.includes('<script>'), false);
+    assert.equal(html.includes('<img src=x onerror='), false);
+    assert.equal(html.includes('onclick="alert(1)"'), false);
+    assert.ok(!/\sstyle=/.test(html), 'Modal HTML must not contain inline style= attributes for strict CSP');
+  }
+  assert.ok(htmlSamples[0].includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; &amp; Рок'));
+
+  const rootDir = path.resolve(import.meta.dirname, '..');
+  const indexHtml = await fs.readFile(path.join(rootDir, 'index.html'), 'utf8');
+  const appJs = await fs.readFile(path.join(rootDir, 'src/app.js'), 'utf8');
+  const modalsJs = await fs.readFile(path.join(rootDir, 'src/modals.js'), 'utf8');
+  assert.equal(/\sstyle="/.test(indexHtml), false);
+  assert.equal(/\sstyle="/.test(appJs), false);
+  assert.equal(/\sstyle="/.test(modalsJs), false);
+});
+
+test('B-4: normalizeBackupPayload and SonoraStorage.importBackupObject reject invalid files atomically without losing data', async () => {
+  assert.throws(() => normalizeBackupPayload(null));
+  assert.throws(() => normalizeBackupPayload([1, 2, 3]));
+  assert.throws(() => normalizeBackupPayload({ hello: 'world' }));
+
+  const storage = new SonoraStorage('sonora_atomic_test_' + Date.now());
+  await storage.init();
+  await storage.toggleFavorite({ id: 'keepFav00001', title: 'Keep Me', artist: 'Artist', durationSeconds: 180 });
+  const created = await storage.createPlaylist('Мой плейлист', '');
+
+  await assert.rejects(() => storage.importBackupObject({ unrelated: true }));
+  await assert.rejects(() => storage.importBackupObject('not-an-object'));
+
+  assert.equal(storage.library.favorites.length, 1);
+  assert.equal(storage.library.favorites[0].id, 'keepFav00001');
+  assert.equal(storage.library.playlists.length, 1);
+  assert.equal(storage.library.playlists[0].id, created.id);
+});
+
+test('B-5 & F-2: QuotaExceededError message is localized and stale offline cache cleanup keeps pinned tracks', async () => {
+  const quotaErr = Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
+  const msg = formatUserErrorRu(quotaErr);
+  assert.match(msg, /памяти|квота|Настройках/i);
+  assert.equal(msg.includes('Лимит запросов'), false);
+
+  const storage = new SonoraStorage('sonora_stale_test_' + Date.now());
+  await storage.init();
+
+  const favTrack = { id: 'favOld000001', title: 'Fav Old', artist: 'A', durationSeconds: 180 };
+  const plTrack = { id: 'plOld0000002', title: 'Pl Old', artist: 'B', durationSeconds: 180 };
+  const staleTrack = { id: 'staleOld0003', title: 'Stale Old', artist: 'C', durationSeconds: 180 };
+  const freshTrack = { id: 'freshUnpin04', title: 'Fresh Unpin', artist: 'D', durationSeconds: 180 };
+
+  await storage.toggleFavorite(favTrack);
+  const pl = await storage.createPlaylist('Pinned', '');
+  await storage.addTrackToPlaylist(pl.id, plTrack);
+
+  const now = Date.UTC(2026, 10, 29);
+  const fortyDaysAgo = now - 40 * 24 * 60 * 60 * 1000;
+  const twoDaysAgo = now - 2 * 24 * 60 * 60 * 1000;
+
+  await storage.saveDownloadedTrack({ ...favTrack, sizeBytes: 3_000_000, mimeType: 'audio/mp4', downloadedAt: fortyDaysAgo });
+  await storage.saveDownloadedTrack({ ...plTrack, sizeBytes: 2_500_000, mimeType: 'audio/mp4', downloadedAt: fortyDaysAgo });
+  await storage.saveDownloadedTrack({ ...staleTrack, sizeBytes: 4_000_000, mimeType: 'audio/mp4', downloadedAt: fortyDaysAgo });
+  await storage.saveDownloadedTrack({ ...freshTrack, sizeBytes: 1_500_000, mimeType: 'audio/mp4', downloadedAt: twoDaysAgo });
+  await storage.saveCachedHomeMood('ALL', [staleTrack]);
+
+  const offline = new SonoraOfflineManager(storage);
+  const beforeStats = await offline.getStaleCacheStats(30, now);
+  assert.equal(beforeStats.staleTrackCount, 1);
+  assert.ok(beforeStats.homeCacheBytes > 0);
+
+  const removed = await offline.clearStaleCache({ maxAgeDays: 30, nowMs: now, includeHomeCache: true });
+  assert.ok(removed >= 1);
+  assert.equal(offline.isDownloaded(staleTrack.id), false);
+  assert.equal(offline.isDownloaded(favTrack.id), true);
+  assert.equal(offline.isDownloaded(plTrack.id), true);
+  assert.equal(offline.isDownloaded(freshTrack.id), true);
+  assert.equal(storage.getCachedHomeMood('ALL'), null);
+});
+
+test('B-6: SonoraPlayer shuffle visits every track in a cycle before repeating', () => {
+  const storage = new SonoraStorage('sonora_shuffle_test_' + Date.now());
+  const offline = new SonoraOfflineManager(storage);
+  const player = new SonoraPlayer({
+    api: {},
+    storage,
+    offline,
+    audioElement: {
+      src: '',
+      paused: true,
+      currentTime: 0,
+      duration: 180,
+      playbackRate: 1,
+      volume: 1,
+      muted: false,
+      addEventListener() {},
+      setAttribute() {},
+      removeAttribute() {}
+    }
+  });
+
+  const queue = [
+    { id: 'trk000000001', title: 'T1', artist: 'A1', durationSeconds: 180 },
+    { id: 'trk000000002', title: 'T2', artist: 'A2', durationSeconds: 180 },
+    { id: 'trk000000003', title: 'T3', artist: 'A3', durationSeconds: 180 },
+    { id: 'trk000000004', title: 'T4', artist: 'A4', durationSeconds: 180 }
+  ];
+  player.queue = queue;
+  player.currentIndex = 0;
+  player.shuffleEnabled = true;
+  player.repeatMode = 'ALL';
+
+  const visited = new Set([queue[player.currentIndex].id]);
+  for (let i = 0; i < queue.length - 1; i++) {
+    const nextIdx = player._computeNextShuffleIndex();
+    assert.notEqual(nextIdx, -1);
+    const id = queue[nextIdx].id;
+    assert.equal(visited.has(id), false, `Repeated ${id} within first shuffle cycle`);
+    visited.add(id);
+    player.currentIndex = nextIdx;
+  }
+  assert.equal(visited.size, queue.length);
+});
+
+test('B-8: SonoraStorage survives SecurityError and corrupt localStorage JSON without throwing', async () => {
+  const prevStorage = globalThis.localStorage;
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem() {
+          const err = new Error('Storage disabled');
+          err.name = 'SecurityError';
+          throw err;
+        },
+        setItem() {
+          const err = new Error('Storage disabled');
+          err.name = 'SecurityError';
+          throw err;
+        },
+        removeItem() {}
+      }
+    });
+
+    const restrictedStorage = new SonoraStorage();
+    await restrictedStorage.init();
+    assert.deepEqual(restrictedStorage.library.playlists, []);
+    await restrictedStorage.createPlaylist('Volatile Session List', '');
+    assert.equal(restrictedStorage.library.playlists.length, 1);
+    assert.ok(restrictedStorage.memoryFallback.size > 0);
+
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem() {
+          return '{corrupt_json:::[';
+        },
+        setItem() {},
+        removeItem() {}
+      }
+    });
+    const corruptStorage = new SonoraStorage();
+    await corruptStorage.init();
+    assert.deepEqual(corruptStorage.library.favorites, []);
+  } finally {
+    if (prevStorage === undefined) {
+      delete globalThis.localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage });
+    }
+  }
+});
+
+test('B-9: diversifyRecommendations handles edge inputs and never places duplicate track IDs consecutively', () => {
+  assert.deepEqual(diversifyRecommendations([]), []);
+  const single = [{ id: 'single000001', title: 'Solo', artist: 'Soloist' }];
+  assert.equal(diversifyRecommendations(single).length, 1);
+
+  const dupHeavy = [
+    { id: 'dupTrack0001', title: 'Same', artist: 'A' },
+    { id: 'dupTrack0001', title: 'Same', artist: 'A' },
+    { id: 'dupTrack0002', title: 'Other', artist: 'B' },
+    { id: 'dupTrack0001', title: 'Same', artist: 'A' }
+  ];
+  const out = diversifyRecommendations(dupHeavy);
+  for (let i = 1; i < out.length; i++) {
+    assert.notEqual(out[i].id, out[i - 1].id);
+  }
+});
+
+test('B-10 & B-11: manifest separates any/maskable icons with dark theme_color, apple-touch-icon is 180x180 opaque, and viewport permits zoom', async () => {
+  const rootDir = path.resolve(import.meta.dirname, '..');
+  const manifest = JSON.parse(await fs.readFile(path.join(rootDir, 'manifest.webmanifest'), 'utf8'));
+  assert.equal(manifest.theme_color, '#000000');
+  const purposes = manifest.icons.map((i) => i.purpose);
+  assert.equal(purposes.some((p) => p.includes('any maskable')), false);
+  assert.ok(purposes.includes('any'));
+  assert.ok(purposes.includes('maskable'));
+
+  const png = await fs.readFile(path.join(rootDir, 'icons/apple-touch-icon.png'));
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const colorType = png.readUInt8(25);
+  assert.equal(width, 180);
+  assert.equal(height, 180);
+  assert.equal(colorType, 2, 'apple-touch-icon.png must be opaque RGB without alpha transparency');
+
+  const indexHtml = await fs.readFile(path.join(rootDir, 'index.html'), 'utf8');
+  assert.equal(indexHtml.includes('maximum-scale=1'), false);
+  assert.equal(indexHtml.includes('user-scalable=no'), false);
+});
+
+test('N-1, N-2, N-3: hash navigation round-trips screens and reconciles stale playlist headers on tab change or deletion', () => {
+  const hash = buildNavHash({
+    activeTab: 'library',
+    selectedPlaylistId: 42,
+    playerExpanded: true
+  });
+  assert.equal(hash, '#tab=library&playlist=42&player=1');
+  const parsed = parseNavHash(hash);
+  assert.deepEqual(parsed, {
+    activeTab: 'library',
+    selectedPlaylistId: 42,
+    playerExpanded: true
+  });
+
+  const staleState = {
+    activeTab: 'library',
+    librarySubtab: 'playlists',
+    selectedPlaylistId: 999,
+    playlistFilter: 'rock',
+    playlistEditMode: true,
+    searchFilter: 'TRACKS',
+    selectedArtist: { title: 'Leftover' }
+  };
+  const infoMissingPl = reconcileNavigationState(staleState, [{ id: 1, name: 'Existing' }]);
+  assert.equal(staleState.selectedPlaylistId, null);
+  assert.equal(staleState.selectedArtist, null);
+  assert.equal(staleState.playlistEditMode, false);
+  assert.equal(infoMissingPl.title, 'Медиатека');
+  assert.equal(infoMissingPl.backAction, null);
+
+  const activeState = {
+    activeTab: 'library',
+    librarySubtab: 'playlists',
+    selectedPlaylistId: 7,
+    searchFilter: 'TRACKS',
+    selectedArtist: null
+  };
+  const infoActivePl = reconcileNavigationState(activeState, [{ id: 7, name: 'Рок-подборка' }]);
+  assert.equal(infoActivePl.title, 'Рок-подборка');
+  assert.equal(infoActivePl.backAction, 'close-playlist');
+});
+
+test('V-2, V-4, V-5: CSS defines accessible font sizes (>=11px), reduced-motion-only !important, and >=4.5:1 WCAG contrast', async () => {
+  const cssPath = path.resolve(import.meta.dirname, '../styles.css');
+  const css = await fs.readFile(cssPath, 'utf8');
+
+  const fontSizes = Array.from(css.matchAll(/font-size:\s*([0-9.]+)px/g), (m) => Number(m[1]));
+  assert.ok(fontSizes.length > 0);
+  for (const sz of fontSizes) {
+    assert.ok(sz >= 11, `Found font-size ${sz}px below 11px minimum`);
+  }
+
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const lines = cssWithoutComments.split('\n');
+  lines.forEach((line, idx) => {
+    if (line.includes('!important')) {
+      const prevContext = lines.slice(Math.max(0, idx - 8), idx + 1).join('\n');
+      assert.ok(
+        prevContext.includes('prefers-reduced-motion'),
+        `Unexpected !important outside prefers-reduced-motion on line ${idx + 1}`
+      );
+    }
+  });
+
+  const srgbToLin = (c) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const lum = ([r, g, b]) => 0.2126 * srgbToLin(r) + 0.7152 * srgbToLin(g) + 0.0722 * srgbToLin(b);
+  const contrast = (fg, bg) => {
+    const l1 = lum(fg);
+    const l2 = lum(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const parseCssColor = (val, over = [255, 255, 255]) => {
+    const trimmed = val.trim();
+    if (trimmed.startsWith('#')) {
+      const hex = trimmed.slice(1);
+      return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    }
+    const m = trimmed.match(/rgba?\(([^)]+)\)/);
+    const parts = m[1].split(',').map((s) => Number(s.trim()));
+    const a = parts.length > 3 ? parts[3] : 1;
+    return [0, 1, 2].map((i) => a * parts[i] + (1 - a) * over[i]);
+  };
+  const extractVars = (block) => {
+    const out = {};
+    for (const m of block.matchAll(/(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);/g)) {
+      out[m[1]] = m[2].trim();
+    }
+    return out;
+  };
+
+  const lightVars = extractVars(css.match(/:root\s*\{([^}]+)\}/)[1]);
+  const darkVars = extractVars(css.match(/html\[data-theme="dark"\]\s*\{([^}]+)\}/)[1]);
+
+  for (const [label, vars, fallbackBg] of [
+    ['light', lightVars, [255, 255, 255]],
+    ['dark', darkVars, [0, 0, 0]]
+  ]) {
+    for (const bgKey of ['--bg', '--bg-elevated', '--bg-mini']) {
+      const bg = parseCssColor(vars[bgKey], fallbackBg);
+      for (const fgKey of ['--text', '--text-secondary', '--text-tertiary', '--accent', '--danger', '--warn']) {
+        const fg = parseCssColor(vars[fgKey], bg);
+        const ratio = contrast(fg, bg);
+        assert.ok(ratio >= 4.5, `${label} ${fgKey} on ${bgKey} contrast ${ratio.toFixed(2)} < 4.5`);
+      }
+    }
+    const accentBg = parseCssColor(vars['--accent'], fallbackBg);
+    const accentFg = parseCssColor(vars['--accent-contrast'], accentBg);
+    assert.ok(contrast(accentFg, accentBg) >= 4.5, `${label} --accent-contrast on --accent < 4.5`);
+  }
+
+  for (const playerBgHex of ['#1b2820', '#0d1210']) {
+    const bg = parseCssColor(playerBgHex);
+    for (const fgKey of ['--player-text', '--player-muted', '--player-lyric-inactive', '--player-accent']) {
+      const fg = parseCssColor(lightVars[fgKey], bg);
+      assert.ok(contrast(fg, bg) >= 4.5, `player ${fgKey} on ${playerBgHex} < 4.5`);
+    }
+  }
 });

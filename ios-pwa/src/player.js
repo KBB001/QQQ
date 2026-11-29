@@ -75,6 +75,7 @@ export class SonoraPlayer {
     this._prefetchedOfflineUrls = new Map();
     this._prefetchSeq = 0;
     this._nextShuffleIndex = -1;
+    this._shuffleCyclePlayed = new Set();
 
     this.audio.playbackRate = this.playbackSpeed;
     this._ensurePlaybackAudioSession();
@@ -206,10 +207,25 @@ export class SonoraPlayer {
       this._nextShuffleIndex = -1;
       return -1;
     }
-    let idx;
-    do {
-      idx = Math.floor(Math.random() * this.queue.length);
-    } while (idx === this.currentIndex);
+    const curKey = this.currentTrack?.id || (this.currentIndex >= 0 ? String(this.currentIndex) : '');
+    if (curKey) this._shuffleCyclePlayed.add(curKey);
+
+    let unplayed = [];
+    for (let i = 0; i < this.queue.length; i++) {
+      if (i === this.currentIndex) continue;
+      const key = this.queue[i]?.id || String(i);
+      if (!this._shuffleCyclePlayed.has(key)) {
+        unplayed.push(i);
+      }
+    }
+    if (unplayed.length === 0) {
+      this._shuffleCyclePlayed.clear();
+      if (curKey) this._shuffleCyclePlayed.add(curKey);
+      for (let i = 0; i < this.queue.length; i++) {
+        if (i !== this.currentIndex) unplayed.push(i);
+      }
+    }
+    const idx = unplayed[Math.floor(Math.random() * unplayed.length)] ?? -1;
     this._nextShuffleIndex = idx;
     return idx;
   }
@@ -573,7 +589,7 @@ export class SonoraPlayer {
 
   async _tryPlayCandidateUrl(url, seq, resumeFromSeconds = 0) {
     this.isBuffering = true;
-    this._pendingSeekSeconds = resumeFromSeconds >= 8 ? resumeFromSeconds : 0;
+    this._pendingSeekSeconds = resumeFromSeconds >= 2 ? resumeFromSeconds : 0;
     this._emit();
     this._assignAudioSrc(url);
     const assignedSeq = this._realSrcSeq;
@@ -630,6 +646,46 @@ export class SonoraPlayer {
       await this._loadAndPlayTrack(track, this.currentTime, true, { countSession: false });
     } finally {
       this._isRecoveringError = false;
+    }
+  }
+
+  async handleActiveOfflineTrackRemoved(trackId) {
+    if (!trackId) return;
+    this._prefetchedOfflineUrls.delete(trackId);
+    if (this.currentTrack?.id !== trackId || !this.isOfflineSource) return;
+
+    const resumePos = this.currentTime || 0;
+    const wasPlaying = this.isPlaying;
+    this.isOfflineSource = false;
+    this.sourceType = 'audio';
+    this.activeSourceKey = null;
+    this.activeStreamCandidates = [];
+    this.candidateIndex = 0;
+
+    if (typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false) {
+      try {
+        this.audio.pause();
+        this.audio.removeAttribute?.('src');
+        this.audio.src = '';
+      } catch {
+        // Ignore
+      }
+      this.isPlaying = false;
+      this.isBuffering = false;
+      this._emit();
+      return;
+    }
+
+    if (wasPlaying) {
+      await this._loadAndPlayTrack(this.currentTrack, resumePos, true, { countSession: false });
+    } else {
+      try {
+        this.audio.removeAttribute?.('src');
+        this.audio.src = '';
+      } catch {
+        // Ignore
+      }
+      this._emit();
     }
   }
 
@@ -884,6 +940,7 @@ export class SonoraPlayer {
       const idx = normalized.findIndex((t) => t.id === clean.id);
       this.queue = idx >= 0 ? normalized : [clean, ...normalized];
       this.currentIndex = idx >= 0 ? idx : 0;
+      this._shuffleCyclePlayed.clear();
     } else {
       const idx = this.queue.findIndex((t) => t.id === clean.id);
       if (idx >= 0) {
@@ -891,6 +948,7 @@ export class SonoraPlayer {
       } else {
         this.queue = [clean, ...this.queue];
         this.currentIndex = 0;
+        this._shuffleCyclePlayed.clear();
       }
     }
 
@@ -1374,6 +1432,7 @@ export class SonoraPlayer {
     this.queue = [];
     this.currentIndex = -1;
     this._nextShuffleIndex = -1;
+    this._shuffleCyclePlayed.clear();
     this.isPlaying = false;
     this.isBuffering = false;
     this.currentTime = 0;
@@ -1404,6 +1463,7 @@ export class SonoraPlayer {
 
   toggleShuffle() {
     this.shuffleEnabled = !this.shuffleEnabled;
+    this._shuffleCyclePlayed.clear();
     this._computeNextShuffleIndex();
     this._persistPlayback(true);
     this._prefetchNextTrack();
