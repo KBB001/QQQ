@@ -127,3 +127,32 @@ export function reconcileNavigationState(state, playlists = []) {
     activePlaylist: null
   };
 }
+
+export function applyDocumentTheme(mode, doc = typeof document !== 'undefined' ? document : null) {
+  if (!doc?.documentElement) return;
+  const html = doc.documentElement;
+  if (mode === 'LIGHT') html.setAttribute('data-theme', 'light');
+  else if (mode === 'DARK') html.setAttribute('data-theme', 'dark');
+  else html.setAttribute('data-theme', 'auto');
+
+  const metas = Array.from(doc.querySelectorAll?.('meta[name="theme-color"]') || []);
+  const lightMeta = metas.find(
+    (m) => m.dataset?.themeRole === 'light' || String(m.content || '').toUpperCase() === '#F2F2F7'
+  );
+  const darkMeta = metas.find(
+    (m) => m.dataset?.themeRole === 'dark' || String(m.content || '').toUpperCase() === '#000000'
+  );
+  if (lightMeta?.dataset) lightMeta.dataset.themeRole = 'light';
+  if (darkMeta?.dataset) darkMeta.dataset.themeRole = 'dark';
+
+  if (mode === 'LIGHT') {
+    lightMeta?.removeAttribute?.('media');
+    darkMeta?.setAttribute?.('media', 'not all');
+  } else if (mode === 'DARK') {
+    darkMeta?.removeAttribute?.('media');
+    lightMeta?.setAttribute?.('media', 'not all');
+  } else {
+    lightMeta?.setAttribute?.('media', '(prefers-color-scheme: light)');
+    darkMeta?.setAttribute?.('media', '(prefers-color-scheme: dark)');
+  }
+}

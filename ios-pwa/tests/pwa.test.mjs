@@ -32,7 +32,7 @@ import {
   buildDeletePlaylistModalHtml,
   buildRenamePlaylistModalHtml
 } from '../src/modals.js';
-import { buildNavHash, parseNavHash, reconcileNavigationState } from '../src/navigation.js';
+import { applyDocumentTheme, buildNavHash, parseNavHash, reconcileNavigationState } from '../src/navigation.js';
 import { SonoraOfflineManager, buildSafeAudioFilename, formatBytesRu } from '../src/offline.js';
 import { SonoraPlayer } from '../src/player.js';
 import {
@@ -1002,7 +1002,7 @@ test('SmartRecommendationEngine computes co-occurrence "Others Also Like" and "S
   assert.equal(mixes.alsoLikedTracks[0].id, coLiked.id);
 });
 
-test('SonoraPlayer enforces anti-cheat listening stats across pause, seek, reload, and failover, and skips dead queue tracks', async () => {
+test('SonoraPlayer enforces anti-cheat listening stats across pause, seek, reload, and stops on broken track with Retry', async () => {
   const { SonoraPlayer } = await import('../src/player.js');
   const storage = new SonoraStorage();
   await storage.init();
@@ -1090,11 +1090,18 @@ test('SonoraPlayer enforces anti-cheat listening stats across pause, seek, reloa
   player.seekTo(190);
   assert.equal(player._activeSession.seeked, true);
 
-  // Moving to broken tDead automatically skips over to t3
+  // Moving to broken tDead stops on tDead and exposes playbackError instead of jumping to t3
+  await player.next(false);
+  assert.equal(player.currentTrack.id, tDead.id);
+  assert.equal(player.isPlaying, false);
+  assert.ok(player.getSnapshot().playbackError.length > 0);
+  assert.ok(errors.some((m) => m.includes('502') || m.includes('Шлюз') || m.includes('Повторить') || m.includes('Не удалось')));
+
+  // User manually advances to t3
   await player.next(false);
   assert.equal(player.currentTrack.id, t3.id);
+  assert.equal(player.getSnapshot().playbackError, '');
   assert.equal(storage.trackStats[t3.id].playCount, 1);
-  assert.ok(errors.some((m) => m.includes('недоступен') && (m.includes('переключаем') || m.includes('переходим'))));
 
   // Simulate genuine listen (>= 35s) and completion
   player._activeSession.listenedMs = 150000;
@@ -1340,22 +1347,17 @@ test('SonoraPlayer prevents 2-3s track-skipping loops on NotAllowedError, AbortE
   await player.playTrack(tracks[0], tracks);
   assert.equal(player.currentTrack.id, tracks[0].id);
 
-  // Early stream failures at ~2s (after play/canplay fired!) must NOT reset _consecutiveTrackErrors
-  // and must stop after at most 1 automatic skip rather than cycling through the whole queue
+  // Early stream failures at ~2s when retries are exhausted must stay on tracks[0] with playbackError
+  // instead of jumping to tracks[1]
   playBehavior = 'normal';
   await player.playTrack(tracks[0], tracks);
   player.currentTime = 2;
   player.extractorRetries = player.maxExtractorRetries; // simulate exhausted gateways
   await mockAudio.emit('error');
-  assert.equal(player.currentTrack.id, tracks[1].id);
-
-  player.currentTime = 2;
-  player.extractorRetries = player.maxExtractorRetries;
-  await mockAudio.emit('error');
-  // Stopped cleanly on tracks[1] instead of jumping to tracks[2]!
-  assert.equal(player.currentTrack.id, tracks[1].id);
+  assert.equal(player.currentTrack.id, tracks[0].id);
   assert.equal(player.isPlaying, false);
-  assert.ok(errors.length >= 2);
+  assert.ok(player.getSnapshot().playbackError.length > 0);
+  assert.ok(errors.length >= 1);
 });
 
 test('SonoraPlayer recovers from 2-3s truncated ended streams and iterative NotSupportedError candidate failures without skipping tracks', async () => {
@@ -2213,5 +2215,240 @@ test('V-2, V-4, V-5: CSS defines accessible font sizes (>=11px), reduced-motion-
       const fg = parseCssColor(lightVars[fgKey], bg);
       assert.ok(contrast(fg, bg) >= 4.5, `player ${fgKey} on ${playerBgHex} < 4.5`);
     }
+  }
+});
+
+test('applyDocumentTheme synchronizes data-theme and meta[name="theme-color"] media attributes', () => {
+  const createEl = (attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    const dataset = {};
+    return {
+      dataset,
+      get content() {
+        return map.get('content') || '';
+      },
+      setAttribute(k, v) {
+        map.set(k, String(v));
+      },
+      getAttribute(k) {
+        return map.has(k) ? map.get(k) : null;
+      },
+      removeAttribute(k) {
+        map.delete(k);
+      }
+    };
+  };
+
+  const html = createEl({ 'data-theme': 'auto' });
+  const lightMeta = createEl({ name: 'theme-color', media: '(prefers-color-scheme: light)', content: '#F2F2F7' });
+  const darkMeta = createEl({ name: 'theme-color', media: '(prefers-color-scheme: dark)', content: '#000000' });
+  const mockDoc = {
+    documentElement: html,
+    querySelectorAll(sel) {
+      return sel === 'meta[name="theme-color"]' ? [lightMeta, darkMeta] : [];
+    }
+  };
+
+  applyDocumentTheme('LIGHT', mockDoc);
+  assert.equal(html.getAttribute('data-theme'), 'light');
+  assert.equal(lightMeta.getAttribute('media'), null);
+  assert.equal(darkMeta.getAttribute('media'), 'not all');
+
+  applyDocumentTheme('DARK', mockDoc);
+  assert.equal(html.getAttribute('data-theme'), 'dark');
+  assert.equal(darkMeta.getAttribute('media'), null);
+  assert.equal(lightMeta.getAttribute('media'), 'not all');
+
+  applyDocumentTheme('SYSTEM', mockDoc);
+  assert.equal(html.getAttribute('data-theme'), 'auto');
+  assert.equal(lightMeta.getAttribute('media'), '(prefers-color-scheme: light)');
+  assert.equal(darkMeta.getAttribute('media'), '(prefers-color-scheme: dark)');
+});
+
+test('SonoraApi tryInvidiousTier orders direct streams before local=true unless preferProxied is true', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s.startsWith('https://invidious.nerdvpn.de/api/v1/videos/dQw4w9WgXcQ')) {
+        return new Response(
+          JSON.stringify({
+            title: 'Invidious Ordering Test',
+            author: 'Artist',
+            lengthSeconds: 180,
+            adaptiveFormats: [
+              {
+                url: 'https://rr1---sn.googlevideo.com/videoplayback?mime=audio/mp4',
+                bitrate: '128000',
+                type: 'audio/mp4; codecs="mp4a.40.2"',
+                encoding: 'aac'
+              }
+            ]
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('err', { status: 502 });
+    };
+
+    const api = new SonoraApi();
+    const excludePiped = new Set(api._getPipedPool());
+
+    const directFirst = await api.getStreamInfo('dQw4w9WgXcQ', 'HIGH', {
+      excludeGateways: excludePiped,
+      preferProxied: false
+    });
+    assert.ok(directFirst.streamCandidates[0].includes('googlevideo.com'));
+    assert.ok(directFirst.streamCandidates.some((u) => u.includes('local=true')));
+
+    const proxiedFirst = await api.getStreamInfo('dQw4w9WgXcQ', 'HIGH', {
+      excludeGateways: excludePiped,
+      preferProxied: true
+    });
+    assert.ok(proxiedFirst.streamCandidates[0].includes('local=true'));
+    assert.ok(proxiedFirst.streamCandidates.some((u) => u.includes('googlevideo.com')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('SonoraPlayer stops on initial playback failure without spinning gateways or auto-skipping and recovers via retryCurrentTrack', async () => {
+  const { SonoraPlayer } = await import('../src/player.js');
+  const storage = new SonoraStorage();
+  await storage.init();
+
+  const listeners = new Map();
+  const mockAudio = {
+    src: '',
+    paused: true,
+    currentTime: 0,
+    duration: 200,
+    playbackRate: 1,
+    volume: 1,
+    muted: false,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(type) || []) {
+        await fn();
+      }
+    },
+    async play() {
+      if (this.src.includes('bad-first.m4a')) {
+        const err = new Error('Stream failed');
+        err.name = 'NotSupportedError';
+        throw err;
+      }
+      this.paused = false;
+      await this.emit('play');
+      await this.emit('canplay');
+    },
+    pause() {
+      this.paused = true;
+    },
+    load() {}
+  };
+
+  const apiCalls = [];
+  const fakeApi = {
+    clearHealthCooldowns() {},
+    reportStreamFailure() {},
+    async getStreamInfo(id, _q, opts = {}) {
+      apiCalls.push({
+        id,
+        quickStart: Boolean(opts.quickStart),
+        preferProxied: Boolean(opts.preferProxied),
+        excluded: Array.from(opts.excludeGateways || [])
+      });
+      if (!opts.preferProxied) {
+        return {
+          engine: 'audio',
+          sourceType: 'piped',
+          sourceKey: 'https://slow-gw.example',
+          streamUrl: `https://slow-gw.example/${id}/bad-first.m4a`,
+          streamCandidates: [
+            `https://slow-gw.example/${id}/bad-first.m4a`,
+            `https://slow-gw.example/${id}/bad-second.m4a`
+          ],
+          mimeType: 'audio/mp4'
+        };
+      }
+      return {
+        engine: 'audio',
+        sourceType: 'invidious',
+        sourceKey: 'https://fast-gw.example',
+        streamUrl: `https://fast-gw.example/${id}/good.m4a`,
+        streamCandidates: [`https://fast-gw.example/${id}/good.m4a`],
+        mimeType: 'audio/mp4'
+      };
+    },
+    async fetchLyrics() {
+      return { synced: [], plain: '', source: '' };
+    }
+  };
+
+  const player = new SonoraPlayer({
+    api: fakeApi,
+    storage,
+    offline: null,
+    recommendations: null,
+    audioElement: mockAudio
+  });
+
+  const t1 = { id: 'first000001', title: 'Selected Track', artist: 'Artist', durationSeconds: 200 };
+  const t2 = { id: 'second00002', title: 'Other Track', artist: 'Artist', durationSeconds: 200 };
+
+  await player.playTrack(t1, [t1, t2]);
+
+  // Must stop immediately after 1st API attempt without prefetching t2, stay on t1, and expose playbackError
+  const t1InitialCalls = apiCalls.filter((c) => c.id === t1.id);
+  const prefetchBeforeSuccess = apiCalls.filter((c) => c.id === t2.id);
+  assert.equal(t1InitialCalls.length, 1);
+  assert.equal(prefetchBeforeSuccess.length, 0);
+  assert.equal(t1InitialCalls[0].quickStart, true);
+  assert.equal(player.currentTrack.id, t1.id);
+  assert.equal(player.isPlaying, false);
+  assert.equal(player.isBuffering, false);
+  assert.ok(player.getSnapshot().playbackError.length > 0);
+
+  // Explicit Retry rotates past failed gateway, clears error, starts t1, and then prefetches t2
+  await player.retryCurrentTrack({ rotateGateway: true });
+  const t1AfterRetryCalls = apiCalls.filter((c) => c.id === t1.id);
+  const prefetchAfterSuccess = apiCalls.filter((c) => c.id === t2.id);
+  assert.equal(t1AfterRetryCalls.length, 2);
+  assert.equal(prefetchAfterSuccess.length, 1);
+  assert.equal(t1AfterRetryCalls[1].quickStart, false);
+  assert.equal(t1AfterRetryCalls[1].preferProxied, true);
+  assert.ok(t1AfterRetryCalls[1].excluded.includes('https://slow-gw.example'));
+  assert.equal(player.currentTrack.id, t1.id);
+  assert.equal(player.isPlaying, true);
+  assert.equal(player.getSnapshot().playbackError, '');
+  assert.equal(mockAudio.src, 'https://fast-gw.example/first000001/good.m4a');
+});
+
+test('SonoraApi.getStreamInfo quickStart skips duplicate cooldown-cleared full-pool re-sweep on failure', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCount = 0;
+  try {
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return new Response('down', { status: 502 });
+    };
+
+    const api = new SonoraApi();
+    const totalNodes = api._getPipedPool().length + api._getInvidiousPool().length;
+
+    await assert.rejects(() => api.getStreamInfo('dQw4w9WgXcQ', 'HIGH', { quickStart: true }));
+    assert.equal(fetchCount, totalNodes);
+
+    fetchCount = 0;
+    await assert.rejects(() => api.getStreamInfo('dQw4w9WgXcQ', 'HIGH', { quickStart: false }));
+    assert.equal(fetchCount, totalNodes * 2);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

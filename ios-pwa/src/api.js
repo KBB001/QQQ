@@ -530,7 +530,7 @@ export class SonoraApi {
     const tasks = [];
     if (now - this.pipedInstancesCache.fetchedAt > POOL_CACHE_TTL_MS) {
       tasks.push(
-        this._fetchJson('https://piped-instances.kavin.rocks/', {}, 3200)
+        this._fetchJson('https://piped-instances.kavin.rocks/', {}, 2400)
           .then((list) => {
             const urls = Array.isArray(list)
               ? list
@@ -548,7 +548,7 @@ export class SonoraApi {
     }
     if (now - this.invidiousInstancesCache.fetchedAt > POOL_CACHE_TTL_MS) {
       tasks.push(
-        this._fetchJson('https://api.invidious.io/instances.json?sort_by=type,health,api', {}, 3200)
+        this._fetchJson('https://api.invidious.io/instances.json?sort_by=type,health,api', {}, 2400)
           .then((list) => {
             const urls = Array.isArray(list)
               ? list
@@ -565,7 +565,7 @@ export class SonoraApi {
     }
     if (now - this.audiusNodesCache.fetchedAt > POOL_CACHE_TTL_MS) {
       tasks.push(
-        this._fetchJson('https://api.audius.co', {}, 3200)
+        this._fetchJson('https://api.audius.co', {}, 2400)
           .then((res) => {
             const urls = Array.isArray(res?.data)
               ? res.data.slice(0, 5).map(sanitizeCustomNodeUrl).filter(Boolean)
@@ -1266,16 +1266,20 @@ export class SonoraApi {
   async getStreamInfo(
     videoId,
     quality = 'HIGH',
-    { excludeGateways = new Set(), preferProxied = false } = {}
+    { excludeGateways = new Set(), preferProxied = false, quickStart = false } = {}
   ) {
     const excludeKey = Array.from(excludeGateways || []).sort().join(',');
-    const dedupeKey = `${String(videoId || '').trim()}:${quality}:${preferProxied ? 'p' : 'd'}:${excludeKey}`;
+    const dedupeKey = `${String(videoId || '').trim()}:${quality}:${preferProxied ? 'p' : 'd'}:${quickStart ? 'q' : 'n'}:${excludeKey}`;
 
     if (this.inflightStreams.has(dedupeKey)) {
       return this.inflightStreams.get(dedupeKey);
     }
 
-    const promise = this._resolveStreamInfo(videoId, quality, { excludeGateways, preferProxied });
+    const promise = this._resolveStreamInfo(videoId, quality, {
+      excludeGateways,
+      preferProxied,
+      quickStart
+    });
     this.inflightStreams.set(dedupeKey, promise);
     try {
       return await promise;
@@ -1336,7 +1340,7 @@ export class SonoraApi {
   async _resolveStreamInfo(
     videoId,
     quality = 'HIGH',
-    { excludeGateways = new Set(), preferProxied = false } = {}
+    { excludeGateways = new Set(), preferProxied = false, quickStart = false } = {}
   ) {
     const rawId = String(videoId ?? '').trim();
     if (rawId.startsWith('aud:')) {
@@ -1369,11 +1373,16 @@ export class SonoraApi {
     const cleanId = extractVideoId(rawId);
     if (!cleanId) throw new Error('Неверный идентификатор трека');
 
+    const poolTimeoutMs = quickStart ? 3500 : 5200;
+    const poolBatchSize = quickStart ? 5 : 4;
+
     const tryPipedTier = async () => {
       const { base, data: result } = await this._tryPipedPool(
         `/streams/${encodeURIComponent(cleanId)}`,
         {
           excludeGateways,
+          timeoutMs: poolTimeoutMs,
+          batchSize: poolBatchSize,
           validate: (data, nodeBase) => {
             const audioCandidates =
               Array.isArray(data?.audioStreams) && data.audioStreams.length > 0
@@ -1443,6 +1452,8 @@ export class SonoraApi {
         `/api/v1/videos/${encodeURIComponent(cleanId)}`,
         {
           excludeGateways,
+          timeoutMs: poolTimeoutMs,
+          batchSize: poolBatchSize,
           validate: (inv, invBase) => {
             const formats = Array.isArray(inv?.adaptiveFormats)
               ? inv.adaptiveFormats
@@ -1466,13 +1477,10 @@ export class SonoraApi {
               ? `${invBase}/latest_version?id=${encodeURIComponent(cleanId)}&itag=251&local=true`
               : null;
             const selected = selectBestIosAudioStream(formats, inv?.hlsUrl, quality);
-            const streamCandidates = this._buildStreamCandidates([
-              invProxiedM4a,
-              invProxiedWebm,
-              selected?.url,
-              ...muxedFormats,
-              selected?.fallbackUrl
-            ]);
+            const rawCandidates = preferProxied
+              ? [invProxiedM4a, invProxiedWebm, selected?.url, ...muxedFormats, selected?.fallbackUrl]
+              : [selected?.url, invProxiedM4a, invProxiedWebm, ...muxedFormats, selected?.fallbackUrl];
+            const streamCandidates = this._buildStreamCandidates(rawCandidates);
             if (streamCandidates.length === 0) throw new Error('Нет аудиопотоков Invidious');
 
             return {
@@ -1512,7 +1520,7 @@ export class SonoraApi {
       }
     }
 
-    if (this.unhealthyUntil.size > 0) {
+    if (this.unhealthyUntil.size > 0 && !quickStart) {
       this.clearHealthCooldowns();
       for (const runTier of tiers) {
         try {

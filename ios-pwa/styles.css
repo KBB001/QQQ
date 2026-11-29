@@ -2253,11 +2253,71 @@ button.track-meta {
   to { transform: translateX(100%); }
 }
 
+/* Playback Error Banner & Retry CTA */
+.player-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: rgba(255, 69, 58, 0.16);
+  border: 1px solid rgba(255, 69, 58, 0.45);
+}
+
+.player-error-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: #ffd6d4;
+  font-weight: 500;
+}
+
+.player-retry-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--player-text);
+  color: #000000;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.mini-player.has-error .track-sub {
+  color: var(--danger);
+}
+
+.mini-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mini-retry-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  flex-shrink: 0;
+}
+
 /* Keep visibility toggle last without !important so .player-sheet/.mini-player/.modal-backdrop/.toast hide cleanly */
 [hidden],
 .hidden,
 .mini-player.hidden,
 .player-sheet.hidden,
+.player-error-banner.hidden,
 .modal-backdrop.hidden,
 .toast.hidden {
   display: none;

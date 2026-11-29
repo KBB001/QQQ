@@ -24,7 +24,7 @@ import {
   buildTrackVersionsModalHtml
 } from './modals.js';
 import { SonoraOfflineManager, formatBytesRu } from './offline.js';
-import { buildNavHash, parseNavHash, reconcileNavigationState } from './navigation.js';
+import { applyDocumentTheme, buildNavHash, parseNavHash, reconcileNavigationState } from './navigation.js';
 import { SonoraPlayer } from './player.js';
 import {
   ImplicitSignalType,
@@ -221,6 +221,7 @@ class SonoraApp {
     this._lastSyncedIsPlaying = null;
     this._listObserver = null;
     this._handlingPopState = false;
+    this._suppressPopStateCount = 0;
     this._lastNavHash = '';
     this._lastFocusedBeforeModal = null;
   }
@@ -287,10 +288,7 @@ class SonoraApp {
   }
 
   applyTheme(mode) {
-    const html = document.documentElement;
-    if (mode === 'LIGHT') html.setAttribute('data-theme', 'light');
-    else if (mode === 'DARK') html.setAttribute('data-theme', 'dark');
-    else html.setAttribute('data-theme', 'auto');
+    applyDocumentTheme(mode);
   }
 
   showToast(message) {
@@ -630,12 +628,22 @@ class SonoraApp {
     const curLabel = document.getElementById('full-cur-time');
     const durLabel = document.getElementById('full-dur-time');
     const playBtn = document.getElementById('full-play-btn');
+    const errBanner = document.getElementById('player-error-banner');
+    const errText = errBanner?.querySelector('.player-error-text');
     const sleepLabel = document.getElementById('full-sleep-label');
     const shuffleBtn = document.querySelector('#player-sheet [data-action="toggle-shuffle"]');
     const repeatBtn = document.querySelector('#player-sheet [data-action="cycle-repeat"]');
     const speedBtn = document.querySelector('#player-sheet [data-action="cycle-speed"]');
     const queueBtn = document.querySelector('#player-sheet [data-action="open-queue"]');
     const sleepBtn = document.querySelector('#player-sheet [data-action="open-sleep-timer"]');
+
+    if (errBanner) {
+      const hasErr = Boolean(snap.playbackError);
+      errBanner.classList.toggle('hidden', !hasErr);
+      if (errText && hasErr && errText.textContent !== snap.playbackError) {
+        errText.textContent = snap.playbackError;
+      }
+    }
 
     if (slider && !this.state.isScrubbing) {
       slider.max = String(Math.max(1, Math.round(snap.duration || 1)));
@@ -2093,10 +2101,21 @@ class SonoraApp {
 
     clearTimeout(this._miniHideTimer);
     mini.classList.remove('hidden', 'is-closing');
+    const hasError = Boolean(snap.playbackError);
+    mini.classList.toggle('has-error', hasError);
     const pct = snap.duration > 0 ? Math.min(100, (snap.currentTime / snap.duration) * 100) : 0;
-    const subText = snap.isBuffering ? 'Буферизация…' : track.artist;
+    const subText = hasError
+      ? snap.playbackError
+      : snap.isBuffering
+        ? 'Буферизация…'
+        : track.artist;
+    const nextErrorState = hasError ? '1' : '0';
 
-    if (mini.dataset.trackId === track.id && mini.firstElementChild) {
+    if (
+      mini.dataset.trackId === track.id &&
+      mini.dataset.errorState === nextErrorState &&
+      mini.firstElementChild
+    ) {
       const fill = mini.querySelector('.mini-progress-fill');
       if (fill) fill.style.width = `${pct.toFixed(1)}%`;
 
@@ -2122,8 +2141,15 @@ class SonoraApp {
     }
 
     mini.dataset.trackId = track.id;
+    mini.dataset.errorState = nextErrorState;
     mini.dataset.subText = subText;
     mini.dataset.playing = snap.isPlaying ? '1' : '0';
+    const primaryCtrlHtml = hasError
+      ? `<button type="button" class="mini-retry-btn" data-action="retry-playback" aria-label="Повторить загрузку трека">${SVG.refresh}<span>Повторить</span></button>`
+      : `<button type="button" class="mini-ctrl-btn ${snap.isBuffering ? 'is-buffering' : ''}" data-action="toggle-play" aria-label="${snap.isPlaying ? 'Пауза' : 'Воспроизвести'}">
+            ${snap.isPlaying ? SVG.pause : SVG.play}
+          </button>`;
+
     mini.innerHTML = `
       <div class="mini-progress-track"><div class="mini-progress-fill"></div></div>
       <div class="mini-body">
@@ -2135,9 +2161,7 @@ class SonoraApp {
           </div>
         </button>
         <div class="mini-controls">
-          <button type="button" class="mini-ctrl-btn ${snap.isBuffering ? 'is-buffering' : ''}" data-action="toggle-play" aria-label="${snap.isPlaying ? 'Пауза' : 'Воспроизвести'}">
-            ${snap.isPlaying ? SVG.pause : SVG.play}
-          </button>
+          ${primaryCtrlHtml}
           <button type="button" class="mini-ctrl-btn" data-action="next-track" aria-label="Следующий трек">
             ${SVG.next}
           </button>
@@ -2150,19 +2174,59 @@ class SonoraApp {
 
   openPlayerSheet({ fromPopState = false } = {}) {
     clearTimeout(this._sheetCloseTimer);
+    const baseHash = buildNavHash({ ...this.state, playerExpanded: false });
     this.state.playerExpanded = true;
-    if (!fromPopState) this._syncHistory();
+    if (!fromPopState && typeof window !== 'undefined' && window.history) {
+      const nextHash = buildNavHash(this.state);
+      this._lastNavHash = nextHash;
+      if (window.location.hash !== nextHash) {
+        try {
+          window.history.pushState(
+            { sonoraNav: true, sonoraPlayer: true, baseHash, hash: nextHash },
+            '',
+            nextHash
+          );
+        } catch {
+          // Ignore History API errors
+        }
+      }
+    }
     this.renderPlayerSheet({ animateEnter: true });
   }
 
-  closePlayerSheet({ fromPopState = false } = {}) {
+  closePlayerSheet({ fromPopState = false, skipHistory = false, immediate = false } = {}) {
     const sheet = document.getElementById('player-sheet');
+    const wasExpanded = this.state.playerExpanded;
     this.state.playerExpanded = false;
-    if (!fromPopState) this._syncHistory();
+    if (!fromPopState && !skipHistory && wasExpanded) {
+      const nextHash = buildNavHash(this.state);
+      if (
+        typeof window !== 'undefined' &&
+        window.history?.state?.sonoraPlayer &&
+        window.history.state.baseHash === nextHash
+      ) {
+        this._lastNavHash = nextHash;
+        this._suppressPopStateCount += 1;
+        try {
+          window.history.back();
+        } catch {
+          this._suppressPopStateCount = Math.max(0, this._suppressPopStateCount - 1);
+          this._syncHistory({ replace: true });
+        }
+      } else {
+        this._syncHistory({ replace: Boolean(window.history?.state?.sonoraPlayer) });
+      }
+    }
     if (!sheet || sheet.classList.contains('hidden')) {
       return;
     }
     clearTimeout(this._sheetCloseTimer);
+    if (immediate) {
+      sheet.classList.add('hidden');
+      sheet.classList.remove('is-entering', 'is-closing');
+      sheet.dataset.renderKey = '';
+      return;
+    }
     sheet.classList.remove('is-entering');
     sheet.classList.add('is-closing');
     this._sheetCloseTimer = setTimeout(() => {
@@ -2280,6 +2344,11 @@ class SonoraApp {
       </div>
 
       ${stageHtml}
+
+      <div id="player-error-banner" class="player-error-banner ${snap.playbackError ? '' : 'hidden'}" role="alert">
+        <div class="player-error-text">${escapeHtml(snap.playbackError || '')}</div>
+        <button type="button" class="player-retry-btn" data-action="retry-playback">Повторить</button>
+      </div>
 
       <div class="player-meta-row">
         <div class="track-meta">
@@ -2519,12 +2588,10 @@ class SonoraApp {
           sheet.style.opacity = '0.4';
           clearTimeout(this._sheetCloseTimer);
           this._sheetCloseTimer = setTimeout(() => {
-            this.state.playerExpanded = false;
-            this._syncHistory();
+            this.closePlayerSheet({ immediate: true });
             sheet.style.transition = '';
             sheet.style.transform = '';
             sheet.style.opacity = '';
-            this.renderPlayerSheet();
           }, 190);
         } else {
           sheet.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease';
@@ -2668,7 +2735,7 @@ class SonoraApp {
     const backdrop = document.getElementById('modal-backdrop');
     const sheet = document.getElementById('modal-sheet');
     if (!backdrop || !sheet) return;
-    const wasClosed = backdrop.classList.contains('hidden');
+    const wasClosed = backdrop.classList.contains('hidden') || backdrop.classList.contains('closing');
     clearTimeout(this._modalCloseTimer);
 
     if (wasClosed) {
@@ -2716,25 +2783,37 @@ class SonoraApp {
     }
   }
 
-  closeModal({ fromPopState = false } = {}) {
+  closeModal({ fromPopState = false, skipHistory = false } = {}) {
     const backdrop = document.getElementById('modal-backdrop');
-    if (!backdrop || backdrop.classList.contains('hidden')) return;
+    if (!backdrop || backdrop.classList.contains('hidden') || backdrop.classList.contains('closing')) return;
     clearTimeout(this._modalCloseTimer);
     document.documentElement.classList.remove('modal-scroll-locked');
     document.body.classList.remove('modal-scroll-locked');
 
-    if (!fromPopState && !this._handlingPopState && typeof window !== 'undefined' && window.history?.state?.sonoraModal) {
+    if (
+      !fromPopState &&
+      !skipHistory &&
+      !this._handlingPopState &&
+      typeof window !== 'undefined' &&
+      window.history?.state?.sonoraModal
+    ) {
+      this._suppressPopStateCount += 1;
       try {
-        window.history.replaceState(
-          {
-            sonoraNav: true,
-            hash: window.location.hash || this._lastNavHash || '#tab=home'
-          },
-          '',
-          window.location.hash || undefined
-        );
+        window.history.back();
       } catch {
-        // Ignore History API errors
+        this._suppressPopStateCount = Math.max(0, this._suppressPopStateCount - 1);
+        try {
+          window.history.replaceState(
+            {
+              sonoraNav: true,
+              hash: window.location.hash || this._lastNavHash || '#tab=home'
+            },
+            '',
+            window.location.hash || undefined
+          );
+        } catch {
+          // Ignore History API errors
+        }
       }
     }
 
@@ -2816,7 +2895,12 @@ class SonoraApp {
     window.visualViewport?.addEventListener('resize', syncKeyboardState);
 
     window.addEventListener('popstate', () => {
-      const modalOpen = !document.getElementById('modal-backdrop')?.classList.contains('hidden');
+      if (this._suppressPopStateCount > 0) {
+        this._suppressPopStateCount -= 1;
+        return;
+      }
+      const backdrop = document.getElementById('modal-backdrop');
+      const modalOpen = !backdrop?.classList.contains('hidden') && !backdrop?.classList.contains('closing');
       if (modalOpen) {
         this._handlingPopState = true;
         this.closeModal({ fromPopState: true });
@@ -2925,11 +3009,13 @@ class SonoraApp {
         const targetTab = btn.dataset.tab;
         if (!targetTab) return;
         const wasSameTab = this.state.activeTab === targetTab;
-        if (!document.getElementById('modal-backdrop')?.classList.contains('hidden')) {
-          this.closeModal();
+        const replace = Boolean(window.history?.state?.sonoraModal || window.history?.state?.sonoraPlayer);
+        const backdrop = document.getElementById('modal-backdrop');
+        if (backdrop && !backdrop.classList.contains('hidden') && !backdrop.classList.contains('closing')) {
+          this.closeModal({ skipHistory: true });
         }
         if (this.state.playerExpanded) {
-          this.closePlayerSheet({ fromPopState: true });
+          this.closePlayerSheet({ skipHistory: true });
         }
 
         if (wasSameTab) {
@@ -2955,7 +3041,7 @@ class SonoraApp {
           this.state.selectedArtist = null;
           this.state.artistLoading = false;
         }
-        this._syncHistory();
+        this._syncHistory({ replace });
         this.render();
       });
     });
@@ -3070,12 +3156,14 @@ class SonoraApp {
         this.storage
           .createPlaylist(name, desc)
           .then((pl) => {
-            this.closeModal();
+            const replace = Boolean(window.history?.state?.sonoraModal);
+            this.closeModal({ skipHistory: true });
             this.state.activeTab = 'library';
             this.state.librarySubtab = 'playlists';
             this.state.selectedPlaylistId = pl.id;
             this.state.playlistFilter = '';
             this.state.playlistEditMode = false;
+            this._syncHistory({ replace });
             this.render();
             this.showToast(`Плейлист «${pl.name}» создан`);
           })
@@ -3397,7 +3485,7 @@ class SonoraApp {
       } else if (action === 'delete-playlist') {
         const pid = Number(btn.dataset.playlistId);
         this.storage.deletePlaylist(pid).then(() => {
-          this.closeModal();
+          this.closeModal({ skipHistory: true });
           this.state.selectedPlaylistId = null;
           this._syncHistory({ replace: true });
           this.render();
@@ -3451,19 +3539,28 @@ class SonoraApp {
       } else if (action === 'open-player-artist') {
         const artistName = this.player?.currentTrack?.artist;
         if (artistName) {
-          this.closePlayerSheet();
+          if (!this.state.isOnline) {
+            this.showToast('Профиль артиста недоступен в оффлайн-режиме');
+            return;
+          }
+          this.closePlayerSheet({ skipHistory: true });
           this.openArtistByName(artistName);
         }
       } else if (action === 'menu-open-artist') {
         const track = this.renderedTracks.get(btn.dataset.trackId) || this.player.currentTrack;
-        this.closeModal();
-        if (track?.artist) {
-          this.closePlayerSheet();
+        if (track?.artist && this.state.isOnline) {
+          this.closeModal({ skipHistory: true });
+          this.closePlayerSheet({ skipHistory: true });
           this.openArtistByName(track.artist);
+        } else {
+          this.closeModal();
+          if (track?.artist) this.openArtistByName(track.artist);
         }
       } else if (action === 'toggle-play') {
         this.player.unlockGesture();
         this.player.togglePlayPause();
+      } else if (action === 'retry-playback') {
+        this.player.retryCurrentTrack({ rotateGateway: true });
       } else if (action === 'next-track') {
         this.player.unlockGesture({ forcePrime: true });
         this.player.next(false);
@@ -3822,12 +3919,16 @@ class SonoraApp {
       }
     }
 
-    this.closeModal();
     if (lastPlaylistId) {
+      const replace = Boolean(window.history?.state?.sonoraModal);
+      this.closeModal({ skipHistory: true });
       this.state.activeTab = 'library';
       this.state.librarySubtab = 'playlists';
       this.state.selectedPlaylistId = lastPlaylistId;
       this.state.playlistFilter = '';
+      this._syncHistory({ replace });
+    } else {
+      this.closeModal();
     }
     this.render();
     this.showToast(
@@ -3863,10 +3964,18 @@ class SonoraApp {
       this.showToast('Нет подключения к интернету для загрузки трека');
       return;
     }
+    if (this.offline.isDownloading(track.id)) {
+      return;
+    }
+
+    this.offline.downloadingIds.add(track.id);
+    this._syncTrackOfflineUi(track.id);
 
     try {
       this.showToast(`Скачиваем «${track.title}»…`);
       const info = await this.api.getStreamInfo(track.id, this.storage.settings.audioQuality);
+      if (!this.offline.isDownloading(track.id)) return;
+
       const initialCandidates =
         Array.isArray(info.streamCandidates) && info.streamCandidates.length > 0
           ? info.streamCandidates
@@ -3876,9 +3985,7 @@ class SonoraApp {
         this.storage.settings.audioQuality,
         initialCandidates
       );
-
-      this.offline.downloadingIds.add(track.id);
-      this._syncTrackOfflineUi(track.id);
+      if (!this.offline.isDownloading(track.id)) return;
 
       const bytes = await this.offline.downloadTrackWithCandidates(track, corsSafeCandidates, {
         onProgress: ({ trackId, percent }) => this._updateInlineDownloadProgress(trackId, percent)
@@ -3889,6 +3996,7 @@ class SonoraApp {
       if (onOfflineTab) this.renderMain();
       this.showToast(`Сохранено оффлайн (${formatBytesRu(bytes)})`);
     } catch (err) {
+      this.offline.downloadingIds.delete(track.id);
       this._syncTrackOfflineUi(track.id);
       if (err?.name !== 'AbortError') {
         this.showToast(formatUserErrorRu(err, 'Ошибка оффлайн-загрузки'));
@@ -4490,7 +4598,8 @@ class SonoraApp {
       thumbnailUrl: '',
       tracks: []
     };
-    this._syncHistory();
+    const replace = Boolean(window.history?.state?.sonoraPlayer || window.history?.state?.sonoraModal);
+    this._syncHistory({ replace });
     this.renderHeader();
     this.renderTabBar();
     this.renderMain();
