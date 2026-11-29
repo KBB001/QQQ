@@ -1,15 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   BackupCipher,
   buildBackupPayload,
   escapeHtml,
   formatUserErrorRu,
+  hashPasswordWithSalt,
   normalizeBackupPayload,
   parseExternalYouTubeImport,
   parseTrackVersionInfo,
-  sanitizeHttpsUrl
+  sanitizeHttpsUrl,
+  verifyPasswordHash
 } from '../src/security.js';
 import {
   extractChannelQuery,
@@ -32,14 +36,6 @@ import {
   groupTrackVersions
 } from '../src/recommendations.js';
 import { SonoraStorage, getTimeOfDayBucket } from '../src/storage.js';
-import {
-  buildGoogleOAuthUrl,
-  isValidGoogleClientId,
-  parseIsoDurationSeconds,
-  parseOAuthHashResponse,
-  revokeGoogleOAuthToken,
-  syncYouTubeLibraryWithOAuth
-} from '../src/youtube-oauth.js';
 
 test('BackupCipher encrypts and decrypts with Android-compatible sonora-enc:v1 envelope', async () => {
   const sample = JSON.stringify({
@@ -125,6 +121,8 @@ test('normalizeBackupPayload and SonoraStorage import/export round-trip Android 
     album: 'Debut LP',
     year: 2021,
     genre: 'Electronic',
+    moodTags: ['energetic', 'workout'],
+    tempoBpm: 128,
     durationSeconds: 185
   });
   await storage.saveAffinityEntity({
@@ -137,11 +135,13 @@ test('normalizeBackupPayload and SonoraStorage import/export round-trip Android 
   });
 
   const exported = storage.exportBackupObject();
-  assert.equal(exported.version, 3);
+  assert.equal(exported.version, 4);
   assert.equal(exported.favorites.length, 1);
   assert.equal(exported.playlists[0].name, 'Roadtrip');
   assert.equal(exported.trackStats['abc123def45'].album, 'Debut LP');
   assert.equal(exported.trackStats['abc123def45'].year, 2021);
+  assert.deepEqual(exported.trackStats['abc123def45'].moodTags, ['energetic', 'workout']);
+  assert.equal(exported.trackStats['abc123def45'].tempoBpm, 128);
   assert.equal(exported.affinities.length, 1);
 
   const storage2 = new SonoraStorage();
@@ -149,6 +149,8 @@ test('normalizeBackupPayload and SonoraStorage import/export round-trip Android 
   await storage2.importBackupObject(exported);
   assert.equal(storage2.trackStats['abc123def45']?.playCount, 1);
   assert.equal(storage2.trackStats['abc123def45']?.genre, 'Electronic');
+  assert.deepEqual(storage2.trackStats['abc123def45']?.moodTags, ['energetic', 'workout']);
+  assert.equal(storage2.trackStats['abc123def45']?.tempoBpm, 128);
   assert.equal(storage2.affinities.length, 1);
 });
 
@@ -773,98 +775,7 @@ test('SonoraOfflineManager reuses cached ObjectURLs across repeated playback loo
   }
 });
 
-test('youtube-oauth helpers validate Client IDs, build/parse OAuth URLs, and sync library via mocked Google APIs', async () => {
-  assert.equal(isValidGoogleClientId('1234567890-abcdef.apps.googleusercontent.com'), true);
-  assert.equal(isValidGoogleClientId('not-a-client-id'), false);
-  assert.equal(parseIsoDurationSeconds('PT3M45S'), 225);
-  assert.equal(parseIsoDurationSeconds('PT1H02M05S'), 3725);
-
-  const authUrl = buildGoogleOAuthUrl({
-    clientId: '1234567890-abcdef.apps.googleusercontent.com',
-    redirectUri: 'https://kbb001.github.io/QQQ/',
-    state: 'state_xyz'
-  });
-  assert.ok(authUrl.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'));
-  assert.ok(authUrl.includes('youtube.readonly'));
-  assert.ok(authUrl.includes('response_type=token'));
-
-  const parsedHash = parseOAuthHashResponse('#access_token=ya29.testtoken&expires_in=3600&state=state_xyz');
-  assert.equal(parsedHash?.accessToken, 'ya29.testtoken');
-  assert.equal(parsedHash?.state, 'state_xyz');
-
-  const originalFetch = globalThis.fetch;
-  try {
-    globalThis.fetch = async (url) => {
-      const s = String(url);
-      if (s.includes('oauth2/v3/userinfo')) {
-        return new Response(
-          JSON.stringify({ sub: 'u1', name: 'Test User', email: 'u@example.com', picture: 'https://lh3.googleusercontent.com/pic.jpg' }),
-          { status: 200 }
-        );
-      }
-      if (s.includes('youtube/v3/channels')) {
-        return new Response(
-          JSON.stringify({ items: [{ id: 'UC1', snippet: { title: 'YT Music Channel', customUrl: '@ytm' } }] }),
-          { status: 200 }
-        );
-      }
-      if (s.includes('youtube/v3/playlists')) {
-        return new Response(
-          JSON.stringify({ items: [{ id: 'PLoauth1', snippet: { title: 'My Google Mix', description: 'Synced' } }] }),
-          { status: 200 }
-        );
-      }
-      if (s.includes('youtube/v3/playlistItems')) {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                snippet: {
-                  title: 'Track OAuth',
-                  videoOwnerChannelTitle: 'Artist OAuth - Topic',
-                  resourceId: { videoId: 'dQw4w9WgXcQ' },
-                  thumbnails: { high: { url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' } }
-                },
-                contentDetails: { videoId: 'dQw4w9WgXcQ' }
-              }
-            ]
-          }),
-          { status: 200 }
-        );
-      }
-      if (s.includes('youtube/v3/videos')) {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: '1N8hOpMqvYs',
-                snippet: {
-                  title: 'Liked Track',
-                  channelTitle: 'Cool Band - Topic',
-                  thumbnails: { high: { url: 'https://i.ytimg.com/vi/1N8hOpMqvYs/hqdefault.jpg' } }
-                },
-                contentDetails: { duration: 'PT3M10S' }
-              }
-            ]
-          }),
-          { status: 200 }
-        );
-      }
-      return new Response('{}', { status: 404 });
-    };
-
-    const synced = await syncYouTubeLibraryWithOAuth('ya29.testtoken');
-    assert.equal(synced.account.name, 'YT Music Channel');
-    assert.equal(synced.playlists.length, 1);
-    assert.equal(synced.playlists[0].tracks[0].artist, 'Artist OAuth');
-    assert.equal(synced.likedTracks.length, 1);
-    assert.equal(synced.likedTracks[0].durationSeconds, 190);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('SonoraStorage deduplicates playlists, computes listening stats, and persists encrypted OAuth tokens', async () => {
+test('SonoraStorage deduplicates playlists, computes listening stats with moodTags/tempoBpm, and supports password auth + non-destructive logout', async () => {
   const storage = new SonoraStorage();
   await storage.init();
 
@@ -884,23 +795,59 @@ test('SonoraStorage deduplicates playlists, computes listening stats, and persis
   assert.equal(removed, 1);
   assert.equal(storage.library.playlists[0].tracks.length, 2);
 
-  await storage.toggleFavorite({ id: 'dQw4w9WgXcQ', title: 'Track 1', artist: 'Artist A', durationSeconds: 200 });
-  await storage.recordPlayback({ id: '1N8hOpMqvYs', title: 'Track 2', artist: 'Artist A', durationSeconds: 180 });
+  await storage.toggleFavorite({
+    id: 'dQw4w9WgXcQ',
+    title: 'Track 1',
+    artist: 'Artist A',
+    durationSeconds: 200,
+    moodTags: ['весёлое', 'драйв'],
+    tempoBpm: 128
+  });
+  await storage.recordTrackPlayStart({
+    id: '1N8hOpMqvYs',
+    title: 'Track 2',
+    artist: 'Artist A',
+    genre: 'Synthwave',
+    moodTags: ['ночь', 'фокус'],
+    tempoBpm: 112,
+    durationSeconds: 180
+  });
   const stats = storage.getListeningStats();
   assert.equal(stats.favoritesCount, 1);
   assert.equal(stats.historyCount, 1);
   assert.equal(stats.playlistsCount, 1);
   assert.equal(stats.topArtists[0], 'Artist A');
+  assert.deepEqual(storage.trackStats['1N8hOpMqvYs'].moodTags, ['ночь', 'фокус']);
+  assert.equal(storage.trackStats['1N8hOpMqvYs'].tempoBpm, 112);
 
-  await storage.upsertAccount({
-    id: 'google_1',
-    name: 'Google User',
-    authType: 'google_oauth',
-    accessToken: 'secret-token-value',
-    tokenExpiresAt: Date.now() + 3600_000
+  const created = await storage.registerAccount({
+    name: 'Алексей',
+    identifier: 'alex@example.com',
+    password: 'StrongPassword1'
   });
-  assert.equal(storage.activeAccount.accessToken, 'secret-token-value');
-  assert.equal(storage.activeAccount.authType, 'google_oauth');
+  assert.equal(created.authType, 'password');
+  assert.ok(created.passwordHash && created.passwordSalt);
+  assert.equal(storage.activeAccount.id, created.id);
+
+  await assert.rejects(() =>
+    storage.registerAccount({ name: 'Dup', identifier: 'alex@example.com', password: 'AnotherPassword' })
+  );
+
+  await storage.logoutSession();
+  assert.equal(storage.activeAccount, null);
+  assert.equal(storage.accounts.length, 1);
+  assert.equal(storage.library.favorites.length, 1);
+
+  await assert.rejects(() =>
+    storage.loginWithPassword({ identifier: 'alex@example.com', password: 'WrongPassword' })
+  );
+
+  const loggedIn = await storage.loginWithPassword({
+    identifier: 'alex@example.com',
+    password: 'StrongPassword1'
+  });
+  assert.equal(loggedIn.id, created.id);
+  assert.equal(storage.activeAccount.email, 'alex@example.com');
 });
 
 test('SonoraApi resolves AUTO quality and paginates Piped playlists across nextpage tokens', async () => {
@@ -1150,7 +1097,7 @@ test('SonoraPlayer enforces anti-cheat listening stats across pause, seek, reloa
   assert.ok(fullStats.totalListenedMinutes >= 2);
 });
 
-test('buildSafeAudioFilename, SonoraOfflineManager partial cache cleanup, revokeGoogleOAuthToken, and formatUserErrorRu work properly', async () => {
+test('buildSafeAudioFilename, SonoraOfflineManager partial cache cleanup, and formatUserErrorRu work properly', async () => {
   assert.equal(
     buildSafeAudioFilename({ title: 'Song: One?', artist: 'Artist / Two' }, 'audio/mp4'),
     'Artist Two - Song One .m4a'.replace(' .m4a', '.m4a') // cleanPart collapses spaces and strips ?
@@ -1182,24 +1129,16 @@ test('buildSafeAudioFilename, SonoraOfflineManager partial cache cleanup, revoke
         };
       }
     };
-    globalThis.fetch = async (url) => {
-      const s = String(url);
-      if (s.includes('oauth2.googleapis.com/revoke')) {
-        return new Response('', { status: 200 });
-      }
-      return new Response(new Uint8Array(100), {
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array(100), {
         status: 200,
         headers: { 'content-type': 'audio/mp4', 'content-length': '100' }
       });
-    };
 
     await assert.rejects(() =>
       mgr.downloadTrack({ id: 'dQw4w9WgXcQ', title: 'Tiny', artist: 'A' }, 'https://cdn.example/tiny.m4a')
     );
     assert.ok(deletedKeys.some((k) => k.includes('dQw4w9WgXcQ')));
-
-    const revoked = await revokeGoogleOAuthToken('ya29.test');
-    assert.equal(revoked, true);
   } finally {
     globalThis.caches = origCaches;
     globalThis.fetch = origFetch;
@@ -1257,18 +1196,22 @@ test('extractChannelQuery & SonoraApi.resolveYouTubeChannelAccount resolve YouTu
   }
 });
 
-test('buildAccountAuthModalHtml renders clean login & profile UI without developer clutter, and SonoraStorage persists profiles', async () => {
-  const signedOutHtml = buildAccountAuthModalHtml({ activeAccount: null, accounts: [], tab: 'youtube' });
-  assert.ok(signedOutHtml.includes('Вход в аккаунт'));
-  assert.ok(signedOutHtml.includes('account-youtube-form'));
-  assert.ok(!signedOutHtml.includes('Client ID'));
-  assert.ok(!signedOutHtml.includes('Bookmarklet'));
-  assert.ok(!signedOutHtml.includes('скрипт для консоли'));
-  assert.ok(!signedOutHtml.includes('Takeout'));
+test('buildAccountAuthModalHtml renders Login, Register, and YouTube tabs without OAuth/Client ID clutter', async () => {
+  const loginHtml = buildAccountAuthModalHtml({ activeAccount: null, accounts: [], tab: 'login' });
+  assert.ok(loginHtml.includes('Вход в аккаунт'));
+  assert.ok(loginHtml.includes('account-login-form'));
+  assert.ok(!loginHtml.includes('Client ID'));
+  assert.ok(!loginHtml.includes('Bookmarklet'));
+  assert.ok(!loginHtml.includes('скрипт для консоли'));
+  assert.ok(!loginHtml.includes('Takeout'));
 
-  const profileTabHtml = buildAccountAuthModalHtml({ activeAccount: null, accounts: [], tab: 'profile' });
-  assert.ok(profileTabHtml.includes('account-profile-form'));
-  assert.ok(profileTabHtml.includes('Войти в профиль'));
+  const regHtml = buildAccountAuthModalHtml({ activeAccount: null, accounts: [], tab: 'register' });
+  assert.ok(regHtml.includes('account-register-form'));
+  assert.ok(regHtml.includes('reg-password-confirm'));
+
+  const ytOfflineHtml = buildAccountAuthModalHtml({ activeAccount: null, accounts: [], tab: 'youtube', isOnline: false });
+  assert.ok(ytOfflineHtml.includes('account-youtube-form'));
+  assert.ok(ytOfflineHtml.includes('Требуется подключение к интернету'));
 
   const storage = new SonoraStorage();
   await storage.init();
@@ -1279,11 +1222,10 @@ test('buildAccountAuthModalHtml renders clean login & profile UI without develop
     channelUrl: '/channel/UC123',
     authType: 'youtube_channel'
   });
-  await storage.upsertAccount({
-    id: 'profile_alex',
+  await storage.registerAccount({
     name: 'Алексей',
-    email: 'alex@example.com',
-    authType: 'local'
+    identifier: 'alex@example.com',
+    password: 'Password123'
   });
 
   const signedInHtml = buildAccountAuthModalHtml({
@@ -1297,7 +1239,7 @@ test('buildAccountAuthModalHtml renders clean login & profile UI without develop
   await storage.switchAccount('yt_UC123');
   assert.equal(storage.activeAccount.channelUrl, '/channel/UC123');
   await storage.removeAccount('yt_UC123');
-  assert.equal(storage.activeAccount.id, 'profile_alex');
+  assert.equal(storage.activeAccount.email, 'alex@example.com');
 });
 
 test('SonoraPlayer prevents 2-3s track-skipping loops on NotAllowedError, AbortError, and repeated early stream failures', async () => {
@@ -1510,6 +1452,197 @@ test('SonoraPlayer recovers from 2-3s truncated ended streams and iterative NotS
   assert.equal(api.lastFastNodes.piped, '');
   assert.equal(api.activeInstance, null);
 });
+
+test('SonoraStorage offline sync queue deduplicates actions, tracks retries, and resolves playlist conflicts by timestamp/version', async () => {
+  const storage = new SonoraStorage();
+  await storage.init();
+
+  const a1 = await storage.enqueueSyncAction({
+    type: 'sync_yt_playlist',
+    entityId: 'PL123',
+    payload: { name: 'Mix v1' },
+    version: 1,
+    updatedAt: 1000
+  });
+  const a2 = await storage.enqueueSyncAction({
+    type: 'sync_yt_playlist',
+    entityId: 'PL123',
+    payload: { name: 'Mix v2' },
+    version: 2,
+    updatedAt: 2000
+  });
+  assert.equal(a1.id, a2.id);
+  assert.equal(storage.getPendingSyncCount(), 1);
+  assert.equal(storage.syncQueue[0].payload.name, 'Mix v2');
+
+  for (let i = 0; i < 5; i++) {
+    await storage.failSyncAction(a1.id, 'Network down');
+  }
+  assert.equal(storage.syncQueue[0].status, 'failed');
+  assert.equal(storage.getPendingSyncCount(), 0);
+  await storage.completeSyncAction(a1.id);
+  assert.equal(storage.syncQueue.length, 0);
+
+  const localPl = {
+    id: 42,
+    name: 'Local Name',
+    description: 'Local desc',
+    youtubePlaylistId: 'PL123',
+    tracks: [{ id: 'trk00000001', title: 'Local Song', artist: 'A', durationSeconds: 180 }],
+    updatedAt: 1500,
+    version: 2
+  };
+  const remotePl = {
+    name: 'Remote Newer Name',
+    description: 'Remote desc',
+    youtubePlaylistId: 'PL123',
+    tracks: [
+      { id: 'trk00000001', title: 'Local Song', artist: 'A', durationSeconds: 180 },
+      { id: 'trk00000002', title: 'Remote Song', artist: 'B', durationSeconds: 200 }
+    ],
+    updatedAt: 2500,
+    version: 3
+  };
+  const merged = storage.resolvePlaylistConflict(localPl, remotePl);
+  assert.equal(merged.name, 'Remote Newer Name');
+  assert.equal(merged.tracks.length, 2);
+  assert.equal(merged.version, 4);
+});
+
+test('SonoraPlayer blocks rapid track-switch races, restores listening session on reload without inflating playCount, and handles offline uncached tracks', async () => {
+  const { SonoraPlayer } = await import('../src/player.js');
+  const storage = new SonoraStorage();
+  await storage.init();
+
+  const t1 = { id: 'race0000001', title: 'Slow Track', artist: 'Artist 1', durationSeconds: 200 };
+  const t2 = { id: 'race0000002', title: 'Fast Track', artist: 'Artist 2', durationSeconds: 210 };
+
+  const listeners = new Map();
+  const mockAudio = {
+    src: '',
+    paused: true,
+    currentTime: 0,
+    duration: 200,
+    playbackRate: 1,
+    volume: 1,
+    muted: false,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(type) || []) {
+        await fn();
+      }
+    },
+    async play() {
+      this.paused = false;
+      await this.emit('play');
+      await this.emit('canplay');
+    },
+    pause() {
+      this.paused = true;
+    },
+    load() {}
+  };
+
+  let resolveSlowStream;
+  const slowPromise = new Promise((r) => {
+    resolveSlowStream = r;
+  });
+  const errors = [];
+  const fakeApi = {
+    async getStreamInfo(id) {
+      if (id === t1.id) {
+        await slowPromise;
+      }
+      return {
+        engine: 'audio',
+        sourceType: 'piped',
+        sourceKey: 'gw1',
+        streamUrl: `https://cdn.example/${id}.m4a`,
+        streamCandidates: [`https://cdn.example/${id}.m4a`],
+        mimeType: 'audio/mp4',
+        album: 'Enriched Album',
+        year: 2024,
+        genre: 'Electronic'
+      };
+    },
+    async fetchLyrics() {
+      return { synced: [], plain: '', source: '' };
+    }
+  };
+
+  const player = new SonoraPlayer({
+    api: fakeApi,
+    storage,
+    offline: null,
+    recommendations: null,
+    audioElement: mockAudio,
+    onError: (msg) => errors.push(msg)
+  });
+
+  // Start t1 (hangs on network), immediately switch to t2
+  const p1 = player.playTrack(t1, [t1, t2]);
+  await player.playTrack(t2, [t1, t2]);
+  resolveSlowStream();
+  await p1;
+
+  // t1's delayed response must NOT overwrite t2
+  assert.equal(player.currentTrack.id, t2.id);
+  assert.equal(mockAudio.src, `https://cdn.example/${t2.id}.m4a`);
+  assert.equal(storage.trackStats[t2.id].album, 'Enriched Album');
+  assert.equal(storage.trackStats[t2.id].playCount, 1);
+
+  // Simulate reload restoration with saved session state
+  await player._persistPlayback(true);
+  const reloadedPlayer = new SonoraPlayer({
+    api: fakeApi,
+    storage,
+    offline: null,
+    recommendations: null,
+    audioElement: { ...mockAudio, src: '', paused: true, addEventListener() {} },
+    onError: (msg) => errors.push(msg)
+  });
+  assert.equal(reloadedPlayer._activeSession?.track?.id, t2.id);
+  assert.equal(reloadedPlayer._activeSession?.playCounted, true);
+  await reloadedPlayer.togglePlayPause(true);
+  // Resuming restored session does NOT double-increment playCount
+  assert.equal(storage.trackStats[t2.id].playCount, 1);
+
+  // Offline uncached track shows clear Russian offline error
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: false }
+    });
+    await player.playTrack({ id: 'uncached001', title: 'Uncached', artist: 'A', durationSeconds: 180 });
+    assert.ok(errors.some((m) => m.includes('Нет подключения к интернету')));
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    else delete globalThis.navigator;
+  }
+});
+
+test('hashPasswordWithSalt/verifyPasswordHash and Service Worker SHELL_ASSETS integrity check pass', async () => {
+  const hashed = await hashPasswordWithSalt('MySecret99');
+  assert.equal(await verifyPasswordHash('MySecret99', hashed.saltB64, hashed.hashB64, hashed.iterations), true);
+  assert.equal(await verifyPasswordHash('WrongPass99', hashed.saltB64, hashed.hashB64, hashed.iterations), false);
+
+  const swText = await fs.readFile(path.resolve('ios-pwa/sw.js'), 'utf8');
+  assert.ok(!swText.includes('youtube-oauth.js'));
+  const matches = [...swText.matchAll(/'(\.\/[^']+)'/g)].map((m) => m[1]);
+  assert.ok(matches.includes('./src/app.js'));
+  for (const rel of matches) {
+    if (rel === './') continue;
+    const diskPath = path.resolve('ios-pwa', rel.slice(2));
+    await fs.access(diskPath);
+  }
+});
+
 
 
 

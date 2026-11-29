@@ -3,9 +3,11 @@ import {
   decryptLocalSecret,
   encryptLocalSecret,
   generateDeviceAesKey,
+  hashPasswordWithSalt,
   normalizeBackupPayload,
   sanitizeHttpsUrl,
-  sanitizeTrack
+  sanitizeTrack,
+  verifyPasswordHash
 } from './security.js';
 
 const DB_NAME = 'sonora_ios_db';
@@ -21,14 +23,14 @@ const KEY_OFFLINE = 'offline_tracks_v1';
 const KEY_DEVICE_KEY = 'device_aes_key_v1';
 const KEY_HOME_CACHE = 'home_swr_cache_v1';
 const KEY_FAST_NODES = 'fast_nodes_v1';
+const KEY_SYNC_QUEUE = 'offline_sync_queue_v1';
 
 const DEFAULT_SETTINGS = {
   audioQuality: 'HIGH',
   themeMode: 'SYSTEM',
   autoplayEnabled: true,
   encryptBackupsEnabled: true,
-  customApiBaseUrl: '',
-  googleClientId: ''
+  customApiBaseUrl: ''
 };
 
 const DEFAULT_LIBRARY = {
@@ -71,6 +73,17 @@ function sanitizeTrackStatEntry(id, raw = {}) {
   const cleanId = String(id || raw?.id || '').trim().slice(0, 64);
   if (!cleanId) return null;
   const tod = raw?.timeOfDayCounts || {};
+  const moodTags = Array.isArray(raw?.moodTags)
+    ? Array.from(
+        new Set(
+          raw.moodTags
+            .map((t) => String(t ?? '').trim().toLowerCase().slice(0, 40))
+            .filter(Boolean)
+        )
+      ).slice(0, 8)
+    : [];
+  const rawBpm = Number(raw?.tempoBpm);
+  const tempoBpm = Number.isFinite(rawBpm) && rawBpm >= 40 && rawBpm <= 240 ? Math.round(rawBpm) : 0;
   return {
     id: cleanId,
     title: String(raw?.title || '').trim().slice(0, 240) || 'Без названия',
@@ -78,6 +91,8 @@ function sanitizeTrackStatEntry(id, raw = {}) {
     album: String(raw?.album || '').trim().slice(0, 200),
     year: Number(raw?.year) || 0,
     genre: String(raw?.genre || '').trim().slice(0, 80),
+    moodTags,
+    tempoBpm,
     versionType: String(raw?.versionType || 'original'),
     canonicalKey: String(raw?.canonicalKey || '').trim().slice(0, 260),
     playCount: Math.max(0, Math.floor(Number(raw?.playCount) || 0)),
@@ -160,18 +175,24 @@ export class SonoraStorage {
       positionSeconds: 0,
       shuffleEnabled: false,
       repeatMode: 'OFF',
-      playbackSpeed: 1.0
+      playbackSpeed: 1.0,
+      activeSessionTrackId: '',
+      activeSessionPlayCounted: false,
+      activeSessionListenedMs: 0
     };
     this.accounts = [];
     this.activeAccountId = '';
+    this.sessionSignedIn = true;
     this.affinities = [];
     this.trackStats = {};
     this.downloadedTracks = [];
     this.homeCache = {};
     this.fastNodes = { piped: '', invidious: '', audius: '' };
+    this.syncQueue = [];
   }
 
   get activeAccount() {
+    if (!this.sessionSignedIn) return null;
     return (
       this.accounts.find((a) => a.id === this.activeAccountId) ||
       this.accounts[0] ||
@@ -185,6 +206,7 @@ export class SonoraStorage {
     return {
       id: '',
       name: '',
+      username: '',
       handle: '',
       email: '',
       avatarUrl: '',
@@ -260,7 +282,8 @@ export class SonoraStorage {
       savedTrackStats,
       savedOffline,
       savedHomeCache,
-      savedFastNodes
+      savedFastNodes,
+      savedSyncQueue
     ] = await Promise.all([
       this._read(KEY_LIBRARY),
       this._read(KEY_SETTINGS),
@@ -270,7 +293,8 @@ export class SonoraStorage {
       this._read(KEY_TRACK_STATS),
       this._read(KEY_OFFLINE),
       this._read(KEY_HOME_CACHE),
-      this._read(KEY_FAST_NODES)
+      this._read(KEY_FAST_NODES),
+      this._read(KEY_SYNC_QUEUE)
     ]);
 
     if (savedHomeCache && typeof savedHomeCache === 'object') {
@@ -285,6 +309,12 @@ export class SonoraStorage {
       };
     }
 
+    if (Array.isArray(savedSyncQueue)) {
+      this.syncQueue = savedSyncQueue
+        .filter((item) => item && item.id && item.type)
+        .slice(0, 200);
+    }
+
     if (savedLib && typeof savedLib === 'object') {
       this.library = {
         favorites: dedupeTrackList(savedLib.favorites),
@@ -297,7 +327,9 @@ export class SonoraStorage {
                 id: pl.id || Date.now() + Math.floor(Math.random() * 1000),
                 name: String(pl.name).trim().slice(0, 120),
                 description: String(pl.description || '').trim().slice(0, 500),
-                tracks: dedupeTrackList(pl.tracks)
+                tracks: dedupeTrackList(pl.tracks),
+                version: Math.max(1, Number(pl.version) || 1),
+                updatedAt: Number(pl.updatedAt) || Number(pl.createdAt) || Date.now()
               }))
           : [],
         searchHistory: Array.isArray(savedLib.searchHistory) ? savedLib.searchHistory : []
@@ -305,7 +337,8 @@ export class SonoraStorage {
     }
 
     if (savedSettings && typeof savedSettings === 'object') {
-      this.settings = { ...DEFAULT_SETTINGS, ...savedSettings };
+      const { googleClientId: _ignored, ...restSettings } = savedSettings;
+      this.settings = { ...DEFAULT_SETTINGS, ...restSettings };
     }
 
     if (savedPlayback && typeof savedPlayback === 'object') {
@@ -353,28 +386,34 @@ export class SonoraStorage {
         if (item.encryptedAccessToken && key) {
           decryptedToken = await decryptLocalSecret(item.encryptedAccessToken, key).catch(() => '');
         }
-        if (item.name || decryptedCookie || decryptedToken) {
+        if (item.name || item.username || decryptedCookie || decryptedToken) {
           hydratedAccounts.push({
-            id: String(item.id || `yt_${hydratedAccounts.length + 1}`),
-            name: String(item.name || 'YouTube Music'),
+            id: String(item.id || `usr_${hydratedAccounts.length + 1}`),
+            name: String(item.name || item.username || 'Профиль Sonora'),
+            username: String(item.username || ''),
             handle: String(item.handle || ''),
             email: String(item.email || ''),
             avatarUrl: sanitizeHttpsUrl(item.avatarUrl) || '',
             channelUrl: String(item.channelUrl || '').trim().slice(0, 240),
             authType: String(item.authType || (decryptedToken ? 'google_oauth' : 'local')),
+            passwordSalt: String(item.passwordSalt || ''),
+            passwordHash: String(item.passwordHash || ''),
+            passwordIterations: Number(item.passwordIterations) || 120000,
             accessToken: decryptedToken || '',
             tokenExpiresAt: Number(item.tokenExpiresAt) || 0,
             lastSyncTimestamp: Number(item.lastSyncTimestamp) || 0,
+            updatedAt: Number(item.updatedAt) || Number(item.lastSyncTimestamp) || 0,
+            version: Math.max(1, Number(item.version) || 1),
             syncedLikedCount: Number(item.syncedLikedCount) || 0,
             syncedPlaylistsCount: Number(item.syncedPlaylistsCount) || 0
           });
         }
       }
       this.accounts = hydratedAccounts;
-      this.activeAccountId =
-        savedAccountState.activeAccountId ||
-        hydratedAccounts[0]?.id ||
-        '';
+      this.sessionSignedIn = savedAccountState.sessionSignedIn !== false;
+      this.activeAccountId = this.sessionSignedIn
+        ? (savedAccountState.activeAccountId || hydratedAccounts[0]?.id || '')
+        : '';
     }
   }
 
@@ -410,20 +449,27 @@ export class SonoraStorage {
       serialized.push({
         id: acc.id,
         name: acc.name,
+        username: acc.username || '',
         handle: acc.handle || '',
         email: acc.email || '',
         avatarUrl: acc.avatarUrl || '',
         channelUrl: acc.channelUrl || '',
         authType: acc.authType || 'local',
+        passwordSalt: acc.passwordSalt || '',
+        passwordHash: acc.passwordHash || '',
+        passwordIterations: Number(acc.passwordIterations) || 120000,
         encryptedAccessToken,
         tokenExpiresAt: Number(acc.tokenExpiresAt) || 0,
         lastSyncTimestamp: Number(acc.lastSyncTimestamp) || 0,
+        updatedAt: Number(acc.updatedAt) || Number(acc.lastSyncTimestamp) || 0,
+        version: Math.max(1, Number(acc.version) || 1),
         syncedLikedCount: Number(acc.syncedLikedCount) || 0,
         syncedPlaylistsCount: Number(acc.syncedPlaylistsCount) || 0
       });
     }
     await this._write(KEY_ACCOUNT, {
       activeAccountId: this.activeAccountId,
+      sessionSignedIn: this.sessionSignedIn,
       accounts: serialized
     });
   }
@@ -457,6 +503,8 @@ export class SonoraStorage {
     if (clean.album) existing.album = clean.album;
     if (clean.year) existing.year = clean.year;
     if (clean.genre) existing.genre = clean.genre;
+    if (clean.moodTags?.length) existing.moodTags = clean.moodTags;
+    if (clean.tempoBpm) existing.tempoBpm = clean.tempoBpm;
     existing.versionType = clean.versionType || existing.versionType || 'original';
     existing.canonicalKey = clean.canonicalKey || existing.canonicalKey || '';
     existing.playCount += 1;
@@ -495,6 +543,8 @@ export class SonoraStorage {
     if (clean.album) existing.album = clean.album;
     if (clean.year) existing.year = clean.year;
     if (clean.genre) existing.genre = clean.genre;
+    if (clean.moodTags?.length) existing.moodTags = clean.moodTags;
+    if (clean.tempoBpm) existing.tempoBpm = clean.tempoBpm;
     existing.versionType = clean.versionType || existing.versionType || 'original';
     existing.canonicalKey = clean.canonicalKey || existing.canonicalKey || '';
 
@@ -507,6 +557,93 @@ export class SonoraStorage {
     this.trackStats[clean.id] = existing;
     await this._saveTrackStats();
     return existing;
+  }
+
+  async enrichTrackMetadata(trackId, patch = {}) {
+    const cleanId = String(trackId || '').trim();
+    if (!cleanId || !patch || typeof patch !== 'object') return false;
+
+    const mergeFields = (item) => {
+      if (!item || item.id !== cleanId) return { changed: false, next: item };
+      let changed = false;
+      const next = { ...item };
+      if (!next.album && patch.album) {
+        next.album = String(patch.album).trim().slice(0, 200);
+        changed = true;
+      }
+      if (!next.year && Number(patch.year) >= 1900) {
+        next.year = Number(patch.year);
+        changed = true;
+      }
+      if (!next.genre && patch.genre) {
+        next.genre = String(patch.genre).trim().slice(0, 80);
+        changed = true;
+      }
+      if ((!Array.isArray(next.moodTags) || next.moodTags.length === 0) && Array.isArray(patch.moodTags) && patch.moodTags.length > 0) {
+        next.moodTags = Array.from(new Set(patch.moodTags.map((t) => String(t).trim().toLowerCase()).filter(Boolean))).slice(0, 8);
+        changed = true;
+      }
+      if (!next.tempoBpm && Number(patch.tempoBpm) >= 40 && Number(patch.tempoBpm) <= 240) {
+        next.tempoBpm = Math.round(Number(patch.tempoBpm));
+        changed = true;
+      }
+      if (!next.canonicalKey && patch.canonicalKey) {
+        next.canonicalKey = String(patch.canonicalKey).trim().slice(0, 260);
+        changed = true;
+      }
+      if ((!next.versionType || next.versionType === 'original') && patch.versionType && patch.versionType !== 'original') {
+        next.versionType = patch.versionType;
+        changed = true;
+      }
+      return { changed, next };
+    };
+
+    let statsChanged = false;
+    let libChanged = false;
+    let offlineChanged = false;
+
+    if (this.trackStats[cleanId]) {
+      const res = mergeFields(this.trackStats[cleanId]);
+      if (res.changed) {
+        this.trackStats[cleanId] = sanitizeTrackStatEntry(cleanId, res.next);
+        statsChanged = true;
+      }
+    }
+
+    this.library.favorites = this.library.favorites.map((t) => {
+      const res = mergeFields(t);
+      if (res.changed) libChanged = true;
+      return res.next;
+    });
+    this.library.history = this.library.history.map((t) => {
+      const res = mergeFields(t);
+      if (res.changed) libChanged = true;
+      return res.next;
+    });
+    this.library.playlists = this.library.playlists.map((pl) => {
+      let plTouched = false;
+      const tracks = (pl.tracks || []).map((t) => {
+        const res = mergeFields(t);
+        if (res.changed) plTouched = true;
+        return res.next;
+      });
+      if (!plTouched) return pl;
+      libChanged = true;
+      return { ...pl, tracks };
+    });
+
+    this.downloadedTracks = this.downloadedTracks.map((t) => {
+      const res = mergeFields(t);
+      if (res.changed) offlineChanged = true;
+      return res.next;
+    });
+
+    const writes = [];
+    if (statsChanged) writes.push(this._saveTrackStats());
+    if (libChanged) writes.push(this._saveLibrary());
+    if (offlineChanged) writes.push(this._write(KEY_OFFLINE, this.downloadedTracks));
+    if (writes.length > 0) await Promise.all(writes);
+    return statsChanged || libChanged || offlineChanged;
   }
 
   async saveDownloadedTrack(trackMeta) {
@@ -890,19 +1027,26 @@ export class SonoraStorage {
   }
 
   async upsertAccount(config) {
-    const id = String(config.id || config.email || config.handle || `yt_${Date.now()}`).trim();
+    const id = String(config.id || config.email || config.username || config.handle || `usr_${Date.now()}`).trim();
     const existing = this.accounts.find((a) => a.id === id);
+    const now = Date.now();
     const record = {
       id,
-      name: String(config.name || existing?.name || 'YouTube Music').trim(),
+      name: String(config.name || existing?.name || 'Профиль Sonora').trim(),
+      username: String(config.username ?? existing?.username ?? '').trim(),
       handle: String(config.handle ?? existing?.handle ?? '').trim(),
       email: String(config.email ?? existing?.email ?? '').trim(),
       avatarUrl: sanitizeHttpsUrl(config.avatarUrl) || existing?.avatarUrl || '',
       channelUrl: String(config.channelUrl ?? existing?.channelUrl ?? '').trim().slice(0, 240),
       authType: String(config.authType || existing?.authType || 'local'),
+      passwordSalt: config.passwordSalt ?? existing?.passwordSalt ?? '',
+      passwordHash: config.passwordHash ?? existing?.passwordHash ?? '',
+      passwordIterations: Number(config.passwordIterations ?? existing?.passwordIterations ?? 120000),
       accessToken: config.accessToken !== undefined ? String(config.accessToken || '') : (existing?.accessToken || ''),
       tokenExpiresAt: config.tokenExpiresAt !== undefined ? (Number(config.tokenExpiresAt) || 0) : (existing?.tokenExpiresAt || 0),
-      lastSyncTimestamp: Number(config.lastSyncTimestamp) || Date.now(),
+      lastSyncTimestamp: Number(config.lastSyncTimestamp) || now,
+      updatedAt: Number(config.updatedAt) || now,
+      version: Math.max(1, Number(config.version) || (existing?.version || 0) + 1),
       syncedLikedCount: Number(config.syncedLikedCount) ?? existing?.syncedLikedCount ?? 0,
       syncedPlaylistsCount: Number(config.syncedPlaylistsCount) ?? existing?.syncedPlaylistsCount ?? 0
     };
@@ -913,13 +1057,93 @@ export class SonoraStorage {
     } else {
       this.accounts = [...this.accounts, record];
     }
+    this.sessionSignedIn = true;
     this.activeAccountId = id;
     await this._saveAccounts();
     return record;
   }
 
+  async registerAccount({ name = '', identifier = '', password = '', email = '' } = {}) {
+    const cleanIdentifier = String(identifier || email || name || '').trim().slice(0, 120);
+    if (cleanIdentifier.length < 2) {
+      throw new Error('Введите логин или email (минимум 2 символа)');
+    }
+    const cleanName = String(name || cleanIdentifier.split('@')[0] || 'Пользователь').trim().slice(0, 80);
+    if (typeof password !== 'string' || password.length < 6) {
+      throw new Error('Пароль должен содержать не менее 6 символов');
+    }
+
+    const norm = cleanIdentifier.toLowerCase();
+    const cleanEmail = String(email || (cleanIdentifier.includes('@') ? cleanIdentifier : '')).trim().slice(0, 120);
+    const normEmail = cleanEmail.toLowerCase();
+    const conflict = this.accounts.find(
+      (a) =>
+        (a.username && a.username.toLowerCase() === norm) ||
+        (normEmail && a.email && a.email.toLowerCase() === normEmail)
+    );
+    if (conflict) {
+      throw new Error('Аккаунт с таким логином или email уже зарегистрирован');
+    }
+
+    const hashed = await hashPasswordWithSalt(password);
+    const id = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    return this.upsertAccount({
+      id,
+      name: cleanName,
+      username: cleanIdentifier,
+      email: cleanEmail,
+      authType: 'password',
+      passwordSalt: hashed.saltB64,
+      passwordHash: hashed.hashB64,
+      passwordIterations: hashed.iterations,
+      version: 1,
+      updatedAt: Date.now()
+    });
+  }
+
+  async loginWithPassword({ identifier = '', password = '' } = {}) {
+    const cleanId = String(identifier || '').trim().toLowerCase();
+    if (!cleanId || !password) {
+      throw new Error('Введите логин/email и пароль');
+    }
+    const found = this.accounts.find(
+      (a) =>
+        (a.username && a.username.toLowerCase() === cleanId) ||
+        (a.email && a.email.toLowerCase() === cleanId) ||
+        (a.handle && a.handle.toLowerCase() === cleanId) ||
+        (a.name && a.name.toLowerCase() === cleanId)
+    );
+    if (!found) {
+      throw new Error('Аккаунт не найден. Проверьте логин или зарегистрируйтесь.');
+    }
+    if (!found.passwordHash || !found.passwordSalt) {
+      throw new Error('Для этого профиля пароль не установлен');
+    }
+    const valid = await verifyPasswordHash(
+      password,
+      found.passwordSalt,
+      found.passwordHash,
+      found.passwordIterations
+    );
+    if (!valid) {
+      throw new Error('Неверный логин или пароль');
+    }
+    this.sessionSignedIn = true;
+    this.activeAccountId = found.id;
+    found.lastSyncTimestamp = Date.now();
+    await this._saveAccounts();
+    return found;
+  }
+
+  async logoutSession() {
+    this.sessionSignedIn = false;
+    this.activeAccountId = '';
+    await this._saveAccounts();
+  }
+
   async switchAccount(accountId) {
     if (!this.accounts.some((a) => a.id === accountId)) return null;
+    this.sessionSignedIn = true;
     this.activeAccountId = accountId;
     await this._saveAccounts();
     return this.activeAccount;
@@ -927,9 +1151,10 @@ export class SonoraStorage {
 
   async removeAccount(accountId) {
     this.accounts = this.accounts.filter((a) => a.id !== accountId);
-    if (this.activeAccountId === accountId) {
+    if (this.activeAccountId === accountId || !this.accounts.some((a) => a.id === this.activeAccountId)) {
       this.activeAccountId = this.accounts[0]?.id || '';
     }
+    this.sessionSignedIn = this.accounts.length > 0 && Boolean(this.activeAccountId);
     await this._saveAccounts();
   }
 
@@ -940,7 +1165,92 @@ export class SonoraStorage {
   async signOutAccount() {
     this.accounts = [];
     this.activeAccountId = '';
+    this.sessionSignedIn = false;
     await this._remove(KEY_ACCOUNT);
+  }
+
+  getPendingSyncCount() {
+    return this.syncQueue.filter((q) => q.status === 'pending').length;
+  }
+
+  async enqueueSyncAction({ type, entityId = '', payload = {}, version = 1, updatedAt = Date.now() }) {
+    if (!type) return null;
+    const cleanEntityId = String(entityId || '');
+    const existingIdx = this.syncQueue.findIndex(
+      (q) => q.status === 'pending' && q.type === type && String(q.entityId || '') === cleanEntityId
+    );
+    const entry = {
+      id: existingIdx >= 0 ? this.syncQueue[existingIdx].id : `sync_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type,
+      entityId: cleanEntityId,
+      payload: payload && typeof payload === 'object' ? payload : {},
+      version: Math.max(1, Number(version) || 1),
+      updatedAt: Number(updatedAt) || Date.now(),
+      attempts: existingIdx >= 0 ? this.syncQueue[existingIdx].attempts : 0,
+      status: 'pending',
+      lastError: ''
+    };
+    if (existingIdx >= 0) {
+      const prev = this.syncQueue[existingIdx];
+      if (entry.updatedAt >= (prev.updatedAt || 0) || entry.version >= (prev.version || 1)) {
+        this.syncQueue[existingIdx] = {
+          ...prev,
+          ...entry,
+          payload: { ...(prev.payload || {}), ...(entry.payload || {}) },
+          version: Math.max(prev.version || 1, entry.version)
+        };
+      }
+    } else {
+      this.syncQueue = [...this.syncQueue, entry].slice(-120);
+    }
+    await this._write(KEY_SYNC_QUEUE, this.syncQueue);
+    return entry;
+  }
+
+  async completeSyncAction(actionId) {
+    this.syncQueue = this.syncQueue.filter((q) => q.id !== actionId);
+    await this._write(KEY_SYNC_QUEUE, this.syncQueue);
+  }
+
+  async failSyncAction(actionId, errorMsg = '') {
+    const idx = this.syncQueue.findIndex((q) => q.id === actionId);
+    if (idx < 0) return;
+    const item = this.syncQueue[idx];
+    const nextAttempts = (item.attempts || 0) + 1;
+    this.syncQueue[idx] = {
+      ...item,
+      attempts: nextAttempts,
+      status: nextAttempts >= 5 ? 'failed' : 'pending',
+      lastError: String(errorMsg || '').slice(0, 200)
+    };
+    await this._write(KEY_SYNC_QUEUE, this.syncQueue);
+  }
+
+  resolvePlaylistConflict(localPl, remotePl) {
+    if (!localPl) return remotePl;
+    if (!remotePl) return localPl;
+    const localTs = Number(localPl.updatedAt) || Number(localPl.createdAt) || 0;
+    const remoteTs = Number(remotePl.updatedAt) || Number(remotePl.createdAt) || 0;
+    const localVer = Number(localPl.version) || 1;
+    const remoteVer = Number(remotePl.version) || 1;
+    const remoteWins = remoteTs > localTs || (remoteTs === localTs && remoteVer > localVer);
+    const mergedTracks = dedupeTrackList([
+      ...(localPl.tracks || []),
+      ...(remotePl.tracks || [])
+    ]);
+    const winner = remoteWins ? remotePl : localPl;
+    const loser = remoteWins ? localPl : remotePl;
+    return {
+      ...loser,
+      ...winner,
+      id: localPl.id || remotePl.id,
+      name: winner.name || loser.name,
+      description: winner.description || loser.description || '',
+      youtubePlaylistId: winner.youtubePlaylistId || loser.youtubePlaylistId || null,
+      tracks: mergedTracks,
+      version: Math.max(localVer, remoteVer) + 1,
+      updatedAt: Math.max(localTs, remoteTs, Date.now())
+    };
   }
 
   exportBackupObject() {

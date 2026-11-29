@@ -169,18 +169,66 @@ export const BackupCipher = {
   }
 };
 
+export async function hashPasswordWithSalt(password, existingSaltB64 = null, iterations = PBKDF2_ITERATIONS) {
+  if (typeof password !== 'string' || password.length < 6) {
+    throw new Error('Пароль должен содержать не менее 6 символов');
+  }
+  const subtle = getSubtle();
+  const salt = existingSaltB64
+    ? base64ToBytes(existingSaltB64)
+    : globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const enc = new TextEncoder();
+  const keyMaterial = await subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return {
+    saltB64: bytesToBase64(salt),
+    hashB64: bytesToBase64(new Uint8Array(bits)),
+    iterations,
+    algorithm: KDF_PBKDF2_SHA256
+  };
+}
+
+export async function verifyPasswordHash(password, saltB64, expectedHashB64, iterations = PBKDF2_ITERATIONS) {
+  if (typeof password !== 'string' || !password || !saltB64 || !expectedHashB64) return false;
+  try {
+    const subtle = getSubtle();
+    const salt = base64ToBytes(saltB64);
+    const expected = base64ToBytes(expectedHashB64);
+    const enc = new TextEncoder();
+    const keyMaterial = await subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations: Number(iterations) || PBKDF2_ITERATIONS, hash: 'SHA-256' },
+      keyMaterial,
+      256
+    );
+    const actual = new Uint8Array(bits);
+    if (actual.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < actual.length; i++) {
+      diff |= actual[i] ^ expected[i];
+    }
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
 const VERSION_RULES = [
-  { type: 'slowed', pattern: /\b(slowed(?:\s*(?:&|\+|and)?\s*reverb)?|chopped\s*(?:&|and)?\s*screwed|reverb\s*version)\b|замедл[её]н/i },
-  { type: 'sped_up', pattern: /\b(sped\s*up|speed\s*up|nightcore|anti[\s-]?nightcore)\b|ускор[её]н/i },
+  { type: 'slowed', pattern: /\b(slowed(?:\s*(?:&|\+|and|n)?\s*reverb)?|chopped\s*(?:&|and)?\s*screwed|reverb\s*version)\b|замедл[её]н/i },
+  { type: 'sped_up', pattern: /\b(sped[\s-]*up|speed[\s-]*up|nightcore|anti[\s-]?nightcore)\b|ускор[её]н/i },
   { type: 'remix', pattern: /\b(remix|rmx|vip\s*mix|club\s*mix|radio\s*edit|extended\s*mix|bootleg|rework|flip|mashup|edit)\b|ремикс/i },
-  { type: 'live', pattern: /\b(live(?:\s+(?:at|from|in|session|version))?|concert|on\s+stage|tiny\s+desk)\b|концерт/i },
+  { type: 'live', pattern: /\b(live(?:\s+(?:at|from|in|session|version|@))?|concert|on\s+stage|tiny\s+desk)\b|концерт|лайв|живое\s*выступлен/i },
   { type: 'cover', pattern: /\b(cover|tribute)\b|кавер/i },
   { type: 'acoustic', pattern: /\b(acoustic|unplugged|piano\s*version)\b|акустик/i },
   { type: 'instrumental', pattern: /\b(instrumental|karaoke|backing\s*track)\b|минус|инструментал/i }
 ];
 
 const STRIP_TITLE_NOISE_RE =
-  /[\(\[][^()\[\]]*(?:\b(?:official|music\s*video|lyrics?|audio|visualizer|hd|4k|hq|remaster(?:ed)?|explicit|clean|feat\.?|ft\.?|remix|rmx|bootleg|rework|flip|edit|cover|live|unplugged|slowed|reverb|sped\s*up|speed\s*up|nightcore|acoustic|instrumental)(?!\p{L})|ремикс|кавер|концерт|акустик|замедл|ускор)[^()\[\]]*[\)\]]/giu;
+  /[\(\[][^()\[\]]*(?:\b(?:official|music\s*video|lyrics?|audio|visualizer|hd|4k|hq|remaster(?:ed)?|explicit|clean|feat\.?|ft\.?|remix|rmx|bootleg|rework|flip|edit|cover|live|unplugged|slowed|reverb|sped[\s-]*up|speed[\s-]*up|nightcore|acoustic|instrumental|8d\s*audio)(?!\p{L})|ремикс|кавер|концерт|лайв|акустик|замедл|ускор)[^()\[\]]*[\)\]]/giu;
 
 export function parseTrackVersionInfo(rawTitle, rawArtist = '') {
   const titleStr = String(rawTitle ?? '').trim();
@@ -197,7 +245,9 @@ export function parseTrackVersionInfo(rawTitle, rawArtist = '') {
     }
   }
 
-  let workingTitle = titleStr;
+  let workingTitle = titleStr
+    .replace(/\s*\|\s*(?:official.*|music\s*video|lyrics?|audio|visualizer|hd|4k).*$/i, '')
+    .trim();
   const dashSplit = workingTitle.match(/^(.{2,60}?)\s+[–—-]\s+(.{2,140})$/);
   if (dashSplit) {
     if (!artistStr || artistStr === 'YouTube Music' || artistStr === 'Исполнитель' || artistStr === 'Неизвестный исполнитель') {
@@ -209,8 +259,8 @@ export function parseTrackVersionInfo(rawTitle, rawArtist = '') {
   let baseTitle = workingTitle
     .replace(STRIP_TITLE_NOISE_RE, ' ')
     .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i, '')
-    .replace(/\s+[-–—]\s*(?:remix|cover|live|slowed|sped\s*up|acoustic|instrumental|ремикс|кавер).*$/i, '')
-    .replace(/\s+\b(?:remix|rmx|slowed|reverb|sped\s*up|nightcore|cover|live|unplugged|acoustic|instrumental|ремикс|кавер)\b.*$/i, '')
+    .replace(/\s+[-–—]\s*(?:remix|cover|live|slowed|sped[\s-]*up|speed[\s-]*up|nightcore|acoustic|instrumental|ремикс|кавер|лайв).*$/i, '')
+    .replace(/\s+\b(?:remix|rmx|slowed|reverb|sped[\s-]*up|speed[\s-]*up|nightcore|cover|live|unplugged|acoustic|instrumental|ремикс|кавер|лайв)\b.*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -382,7 +432,7 @@ export function normalizeBackupPayload(rawJson) {
 
 export function buildBackupPayload(state) {
   return {
-    version: 3,
+    version: 4,
     exportedAt: Date.now(),
     favorites: (state.favorites || []).map(sanitizeTrack).filter(Boolean),
     history: (state.history || []).map(sanitizeTrack).filter(Boolean),
@@ -391,7 +441,8 @@ export function buildBackupPayload(state) {
       description: String(pl.description || '').trim(),
       tracks: (pl.tracks || []).map(sanitizeTrack).filter(Boolean),
       youtubePlaylistId: pl.youtubePlaylistId || null,
-      createdAt: Number(pl.createdAt) || Date.now()
+      createdAt: Number(pl.createdAt) || Date.now(),
+      updatedAt: Number(pl.updatedAt) || Number(pl.createdAt) || Date.now()
     })),
     searchHistory: (state.searchHistory || []).slice(0, 30),
     settings: state.settings || null,

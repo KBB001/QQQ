@@ -290,23 +290,20 @@ export function buildMixPreviewModalHtml(mix, getSafeThumb) {
 export function buildAccountAuthModalHtml({
   activeAccount,
   accounts = [],
-  tab = 'youtube',
+  tab = 'login',
   showAddForm = false,
   loading = false,
-  statusMessage = ''
+  statusMessage = '',
+  isOnline = true
 } = {}) {
   const hasAccount = Boolean(activeAccount?.id);
   const acc = activeAccount || {};
-  const activeTab = tab === 'profile' ? 'profile' : 'youtube';
+  const activeTab = tab === 'register' ? 'register' : tab === 'youtube' ? 'youtube' : 'login';
   const initials = (acc.name || 'S').trim().charAt(0).toUpperCase() || 'S';
-  const canSyncYouTube = acc.authType === 'youtube_channel' || acc.authType === 'google_oauth';
+  const canSyncYouTube = acc.authType === 'youtube_channel';
   const typeBadge =
-    acc.authType === 'youtube_channel'
-      ? 'YouTube канал'
-      : acc.authType === 'google_oauth'
-        ? 'Google аккаунт'
-        : 'Профиль Sonora';
-  const metaSub = acc.handle || acc.email || typeBadge;
+    acc.authType === 'youtube_channel' ? 'YouTube канал' : 'Аккаунт Sonora';
+  const metaSub = acc.handle || acc.email || acc.username || typeBadge;
 
   const profileCardHtml = hasAccount
     ? `<div class="account-profile-card">
@@ -337,51 +334,83 @@ export function buildAccountAuthModalHtml({
        }
        ${
          canSyncYouTube
-           ? `<button type="button" class="btn-primary-full" data-action="sync-active-account" ${loading ? 'disabled' : ''}>
-                ${loading ? 'Обновляем…' : 'Обновить плейлисты из YouTube'}
+           ? `<button type="button" class="btn-primary-full" data-action="sync-active-account" ${loading || !isOnline ? 'disabled' : ''}>
+                ${loading ? 'Обновляем…' : isOnline ? 'Обновить плейлисты из YouTube' : 'Синхронизация недоступна оффлайн'}
               </button>`
            : ''
        }
        <button type="button" class="btn-secondary-full" data-action="toggle-add-account">
-         ${showAddForm ? 'Скрыть форму входа' : 'Добавить другой аккаунт'}
+         ${showAddForm ? 'Скрыть форму входа' : 'Добавить или войти в другой аккаунт'}
        </button>`
-    : '';
+    : accounts.length > 0
+      ? `<div class="helper-box">
+           <div class="helper-title">Сохранённые профили на устройстве</div>
+           <div class="account-pills-row mt-8">
+             ${accounts
+               .map(
+                 (a) => `
+               <button type="button" class="chip-btn" data-action="switch-yt-account" data-account-id="${escapeHtml(a.id)}">
+                 ${escapeHtml(a.name)}
+               </button>`
+               )
+               .join('')}
+           </div>
+         </div>`
+      : '';
 
   const formHtml =
     !hasAccount || showAddForm
-      ? `<div class="segmented-control cols-2 ${hasAccount ? 'mt-12' : ''}">
+      ? `<div class="segmented-control cols-3 ${hasAccount ? 'mt-12' : ''}">
+           <button type="button" class="seg-btn ${activeTab === 'login' ? 'active' : ''}" data-action="set-account-tab" data-account-tab="login">Вход</button>
+           <button type="button" class="seg-btn ${activeTab === 'register' ? 'active' : ''}" data-action="set-account-tab" data-account-tab="register">Регистрация</button>
            <button type="button" class="seg-btn ${activeTab === 'youtube' ? 'active' : ''}" data-action="set-account-tab" data-account-tab="youtube">YouTube</button>
-           <button type="button" class="seg-btn ${activeTab === 'profile' ? 'active' : ''}" data-action="set-account-tab" data-account-tab="profile">Профиль</button>
          </div>
          ${
-           activeTab === 'youtube'
-             ? `<form id="account-youtube-form" class="mt-8">
-                  <label class="field-label" for="account-yt-channel">Канал YouTube или @никнейм</label>
-                  <input id="account-yt-channel" class="ios-field" type="text" placeholder="@username или https://youtube.com/@..." required autocomplete="username" />
-                  <p class="modal-desc">Укажите ваш @handle, название или ссылку на канал — подтянутся профиль и открытые плейлисты.</p>
+           activeTab === 'login'
+             ? `<form id="account-login-form" class="mt-8">
+                  <label class="field-label" for="login-identifier">Логин или email</label>
+                  <input id="login-identifier" class="ios-field" type="text" placeholder="username или name@example.com" required autocomplete="username" />
+                  <label class="field-label" for="login-password">Пароль</label>
+                  <input id="login-password" class="ios-field" type="password" placeholder="Ваш пароль" required autocomplete="current-password" />
                   <button type="submit" class="btn-primary-full" ${loading ? 'disabled' : ''}>
-                    ${loading ? 'Входим…' : 'Войти через YouTube'}
+                    ${loading ? 'Входим…' : 'Войти'}
                   </button>
                 </form>`
-             : `<form id="account-profile-form" class="mt-8">
-                  <label class="field-label" for="account-profile-name">Имя или ник</label>
-                  <input id="account-profile-name" class="ios-field" type="text" placeholder="Например: Алексей" required autocomplete="name" />
-                  <label class="field-label" for="account-profile-email">Email (необязательно)</label>
-                  <input id="account-profile-email" class="ios-field" type="email" placeholder="name@example.com" autocomplete="email" />
-                  <button type="submit" class="btn-primary-full">Войти в профиль</button>
-                </form>`
+             : activeTab === 'register'
+               ? `<form id="account-register-form" class="mt-8">
+                    <label class="field-label" for="reg-name">Имя в профиле</label>
+                    <input id="reg-name" class="ios-field" type="text" placeholder="Например: Алексей" required autocomplete="name" />
+                    <label class="field-label" for="reg-identifier">Логин или email</label>
+                    <input id="reg-identifier" class="ios-field" type="text" placeholder="username или name@example.com" required autocomplete="username" />
+                    <label class="field-label" for="reg-password">Пароль (минимум 6 символов)</label>
+                    <input id="reg-password" class="ios-field" type="password" minlength="6" placeholder="Не менее 6 символов" required autocomplete="new-password" />
+                    <label class="field-label" for="reg-password-confirm">Повторите пароль</label>
+                    <input id="reg-password-confirm" class="ios-field" type="password" minlength="6" placeholder="Повторите пароль" required autocomplete="new-password" />
+                    <button type="submit" class="btn-primary-full" ${loading ? 'disabled' : ''}>
+                      ${loading ? 'Создаём…' : 'Создать аккаунт'}
+                    </button>
+                  </form>`
+               : `<form id="account-youtube-form" class="mt-8">
+                    <label class="field-label" for="account-yt-channel">Канал YouTube или @никнейм</label>
+                    <input id="account-yt-channel" class="ios-field" type="text" placeholder="@username или https://youtube.com/@..." required autocomplete="username" />
+                    <p class="modal-desc">Укажите @handle, название или ссылку на открытый канал, чтобы подтянуть аватар и публичные плейлисты.</p>
+                    <button type="submit" class="btn-primary-full" ${loading || !isOnline ? 'disabled' : ''}>
+                      ${loading ? 'Подключаем…' : isOnline ? 'Подключить YouTube канал' : 'Требуется подключение к интернету'}
+                    </button>
+                  </form>`
          }`
       : '';
 
   return `
     <h3 class="modal-title">${hasAccount ? 'Аккаунт' : 'Вход в аккаунт'}</h3>
-    ${!hasAccount ? '<p class="modal-desc">Войдите через канал YouTube или создайте личный профиль Sonora.</p>' : ''}
+    ${!hasAccount ? '<p class="modal-desc">Войдите по логину и паролю, создайте новый аккаунт или подключите публичный канал YouTube.</p>' : ''}
     ${statusMessage ? `<div class="modal-status-msg">${escapeHtml(statusMessage)}</div>` : ''}
     ${profileCardHtml}
     ${formHtml}
     ${
       hasAccount
-        ? `<button type="button" class="btn-danger-full" data-action="remove-current-account" data-account-id="${escapeHtml(acc.id)}">Выйти из аккаунта</button>`
+        ? `<button type="button" class="btn-secondary-full" data-action="logout-account">Выйти из аккаунта</button>
+           <button type="button" class="btn-danger-full" data-action="remove-current-account" data-account-id="${escapeHtml(acc.id)}">Удалить профиль с устройства</button>`
         : ''
     }
     <button type="button" class="btn-secondary-full" data-action="close-modal">Закрыть</button>

@@ -244,7 +244,21 @@ export function diversifyRecommendations(tracks = [], moodProfiler = new TrackMo
       }
     }
 
-    // Pass 2: avoid consecutive artist and consecutive same canonical version
+    // Pass 2: never pick a second version of any already-used canonical song while unique songs remain
+    if (chosenIdx < 0) {
+      for (let i = 0; i < remaining.length; i++) {
+        const cand = remaining[i];
+        const key = cand.canonicalKey || parseTrackVersionInfo(cand.title, cand.artist).canonicalKey;
+        const sameVersionAsPrev = prevKey && key && key === prevKey;
+        const repeatedVersionCount = key ? seenCanonicalKeys.get(key) || 0 : 0;
+        if (repeatedVersionCount === 0 && !sameVersionAsPrev) {
+          chosenIdx = i;
+          break;
+        }
+      }
+    }
+
+    // Pass 3: avoid consecutive artist and consecutive same canonical version
     if (chosenIdx < 0) {
       for (let i = 0; i < remaining.length; i++) {
         const cand = remaining[i];
@@ -259,7 +273,7 @@ export function diversifyRecommendations(tracks = [], moodProfiler = new TrackMo
       }
     }
 
-    // Pass 3: avoid consecutive same canonical version at least
+    // Pass 4: avoid consecutive same canonical version at least
     if (chosenIdx < 0) {
       for (let i = 0; i < remaining.length; i++) {
         const cand = remaining[i];
@@ -406,6 +420,23 @@ export class TrackMoodProfiler {
     );
     if (genre) genreTokens.add(genre);
 
+    const explicitTags = Array.isArray(track?.moodTags)
+      ? track.moodTags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    const inferredTagsMap = {
+      [MoodCategory.WORKOUT_DRIVE]: ['тренировка', 'драйв'],
+      [MoodCategory.ENERGETIC]: ['весёлое', 'энергия'],
+      [MoodCategory.NIGHT_SYNTH]: ['ночь', 'атмосфера'],
+      [MoodCategory.CHILL_FOCUS]: ['для работы', 'фокус'],
+      [MoodCategory.ACOUSTIC_CALM]: ['спокойное', 'акустика'],
+      [MoodCategory.MELANCHOLIC]: ['грустное', 'лирика'],
+      [MoodCategory.JAZZ_LOUNGE]: ['лаунж', 'отдых'],
+      [MoodCategory.GENERAL]: []
+    };
+    const mergedMoodTags = explicitTags.length > 0
+      ? explicitTags
+      : (inferredTagsMap[detectedMood] || []);
+
     return {
       mood: detectedMood,
       tempo,
@@ -413,7 +444,7 @@ export class TrackMoodProfiler {
       energy,
       genre,
       year,
-      moodTags: Array.isArray(track?.moodTags) ? track.moodTags : [],
+      moodTags: mergedMoodTags,
       genreTokens,
       normalizedArtist,
       versionType: versionInfo.versionType,

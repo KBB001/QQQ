@@ -1,4 +1,4 @@
-import { ImplicitSignalType } from './recommendations.js';
+import { ImplicitSignalType, TrackMoodProfiler } from './recommendations.js';
 import { formatUserErrorRu, sanitizeTrack } from './security.js';
 
 export class SonoraPlayer {
@@ -80,6 +80,8 @@ export class SonoraPlayer {
     this._bindMediaSession();
     this._bindVisibilityListener();
 
+    this._moodProfiler = recommendations?.moodProfiler || new TrackMoodProfiler();
+
     if (Array.isArray(storage.playback.queue) && storage.playback.queue.length > 0) {
       this.queue = storage.playback.queue;
       this.currentIndex = Math.min(
@@ -91,6 +93,17 @@ export class SonoraPlayer {
       if (restored) {
         this.duration = restored.durationSeconds || 0;
         this.currentTime = Number(storage.playback.positionSeconds) || 0;
+        if (storage.playback.activeSessionTrackId === restored.id) {
+          this._activeSession = {
+            seq: this._trackLoadSeq,
+            track: restored,
+            playCounted: Boolean(storage.playback.activeSessionPlayCounted),
+            outcomeRecorded: false,
+            seeked: (Number(storage.playback.positionSeconds) || 0) > 4,
+            listenedMs: Math.max(0, Number(storage.playback.activeSessionListenedMs) || 0),
+            lastActiveTickAt: 0
+          };
+        }
         this._updateMediaMetadata(restored);
       }
     }
@@ -137,6 +150,15 @@ export class SonoraPlayer {
       s.listenedMs > 0 ? s.listenedMs / 1000 : s.seeked ? 0 : pos;
 
     if (reason === 'ended') {
+      const minGenuineSec = dur > 0 ? Math.min(20, Math.max(6, dur * 0.4)) : 10;
+      if (s.seeked && effectiveListenedSec < minGenuineSec) {
+        await this.recommendations?.tasteTracker?.recordSignal(track, ImplicitSignalType.PARTIAL_SKIP);
+        await this.storage?.recordTrackSessionOutcome?.(track, {
+          listenedSeconds: effectiveListenedSec,
+          partialSkipped: true
+        });
+        return;
+      }
       await this.recommendations?.tasteTracker?.recordSignal(
         track,
         this.repeatMode === 'ONE'
@@ -760,11 +782,15 @@ export class SonoraPlayer {
       positionSeconds: this.currentTime,
       shuffleEnabled: this.shuffleEnabled,
       repeatMode: this.repeatMode,
-      playbackSpeed: this.playbackSpeed
+      playbackSpeed: this.playbackSpeed,
+      activeSessionTrackId: this._activeSession?.track?.id || '',
+      activeSessionPlayCounted: Boolean(this._activeSession?.playCounted),
+      activeSessionListenedMs: Math.round(this._activeSession?.listenedMs || 0)
     });
   }
 
   async _prefetchNextTrack() {
+    if (typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false) return;
     const upcoming = this.getUpcomingTrack();
     if (!upcoming || upcoming.id === this.currentTrack?.id) return;
     const seq = ++this._prefetchSeq;
@@ -795,10 +821,20 @@ export class SonoraPlayer {
     if (!clean) return;
     this.unlockGesture({ forcePrime: true });
 
+    const callSeq = ++this._trackLoadSeq;
+    try {
+      if (this.audio.src && !this.audio.paused && !this._isSilentPrimerEvent()) {
+        this.audio.pause();
+      }
+    } catch {
+      // Ignore
+    }
+
     if (this.currentTrack?.id === clean.id && this.isPlaying) {
       this.recommendations?.tasteTracker?.recordSignal(clean, ImplicitSignalType.REPEAT_PLAY);
     } else {
       await this._finalizeListeningSession('switch');
+      if (this._trackLoadSeq !== callSeq) return;
     }
 
     if (Array.isArray(list) && list.length > 0) {
@@ -879,6 +915,10 @@ export class SonoraPlayer {
         return;
       }
 
+      if (typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false) {
+        throw new Error('Нет подключения к интернету. Этот трек не сохранён в оффлайн-кэше.');
+      }
+
       const cached = this.streamCache.get(track.id);
       let info;
       if (cached && Date.now() - cached.fetchedAt < 18 * 60 * 1000) {
@@ -892,22 +932,35 @@ export class SonoraPlayer {
 
       if (this._trackLoadSeq !== seq || this.currentTrack?.id !== track.id) return;
 
-      // Enrich active track metadata if stream probe returned album/year/genre/tags
-      if (info && (info.album || info.year || info.genre || info.moodTags?.length)) {
-        const enriched = sanitizeTrack({
-          ...track,
-          album: track.album || info.album,
-          year: track.year || info.year,
-          genre: track.genre || info.genre,
-          moodTags: track.moodTags?.length ? track.moodTags : info.moodTags
-        });
-        if (enriched && this.queue[this.currentIndex]?.id === enriched.id) {
+      // Enrich active track metadata (album/year/genre/tags/tempo) and persist across library stores
+      const mergedRaw = {
+        ...track,
+        album: track.album || info?.album || '',
+        year: track.year || info?.year || 0,
+        genre: track.genre || info?.genre || '',
+        moodTags: track.moodTags?.length ? track.moodTags : info?.moodTags || []
+      };
+      const profiled = this._moodProfiler.profile(mergedRaw);
+      const enriched = sanitizeTrack({
+        ...mergedRaw,
+        tempoBpm: mergedRaw.tempoBpm || profiled.tempoBpm || 0,
+        moodTags: mergedRaw.moodTags.length ? mergedRaw.moodTags : profiled.moodTags || []
+      });
+      if (enriched) {
+        if (this.queue[this.currentIndex]?.id === enriched.id) {
           this.queue[this.currentIndex] = enriched;
-          if (this._activeSession?.track?.id === enriched.id) {
-            this._activeSession.track = enriched;
-          }
-          this._updateMediaMetadata(enriched);
         }
+        if (this._activeSession?.track?.id === enriched.id) {
+          this._activeSession.track = enriched;
+        }
+        this._updateMediaMetadata(enriched);
+        this.storage?.enrichTrackMetadata?.(enriched.id, {
+          album: enriched.album,
+          year: enriched.year,
+          genre: enriched.genre,
+          moodTags: enriched.moodTags,
+          tempoBpm: enriched.tempoBpm
+        });
       }
 
       const candidates =
@@ -1016,6 +1069,7 @@ export class SonoraPlayer {
     try {
       await this.audio.play();
     } catch {
+      this.streamCache.delete(track.id);
       this.unlockGesture({ forcePrime: true });
       this._resetFailoverState();
       await this._loadAndPlayTrack(track, this.currentTime, true, { countSession: false });
@@ -1050,9 +1104,19 @@ export class SonoraPlayer {
       this.unlockGesture({ forcePrime: true });
     }
 
+    const callSeq = ++this._trackLoadSeq;
+    try {
+      if (!fromEnded && this.audio.src && !this.audio.paused && !this._isSilentPrimerEvent()) {
+        this.audio.pause();
+      }
+    } catch {
+      // Ignore
+    }
+
     const prevTrack = this.currentTrack;
     if (!fromEnded) {
       await this._finalizeListeningSession('switch');
+      if (this._trackLoadSeq !== callSeq) return;
       if (
         prevTrack &&
         this.recommendations &&
@@ -1107,6 +1171,7 @@ export class SonoraPlayer {
               .filter((t) => !excludeIds.has(t.id))
               .slice(0, 12);
 
+        if (this._trackLoadSeq !== callSeq) return;
         if (additions.length > 0) {
           this.queue = [...this.queue, ...additions];
           this.currentIndex += 1;
@@ -1132,7 +1197,16 @@ export class SonoraPlayer {
       return;
     }
     this.unlockGesture({ forcePrime: true });
+    const callSeq = ++this._trackLoadSeq;
+    try {
+      if (this.audio.src && !this.audio.paused && !this._isSilentPrimerEvent()) {
+        this.audio.pause();
+      }
+    } catch {
+      // Ignore
+    }
     await this._finalizeListeningSession('switch');
+    if (this._trackLoadSeq !== callSeq) return;
     if (this.currentIndex > 0) {
       this.currentIndex -= 1;
     } else if (this.repeatMode === 'ALL') {
@@ -1191,8 +1265,18 @@ export class SonoraPlayer {
       return;
     }
     const removingCurrent = index === this.currentIndex;
+    const callSeq = removingCurrent ? ++this._trackLoadSeq : this._trackLoadSeq;
+    const wasPlaying = this.isPlaying;
     if (removingCurrent) {
+      try {
+        if (this.audio.src && !this.audio.paused && !this._isSilentPrimerEvent()) {
+          this.audio.pause();
+        }
+      } catch {
+        // Ignore
+      }
       await this._finalizeListeningSession('switch');
+      if (this._trackLoadSeq !== callSeq) return;
     }
     this.queue.splice(index, 1);
     if (index < this.currentIndex) {
@@ -1203,7 +1287,7 @@ export class SonoraPlayer {
     this._computeNextShuffleIndex();
     if (removingCurrent && this.currentTrack) {
       this._resetFailoverState();
-      await this._loadAndPlayTrack(this.currentTrack, 0, this.isPlaying);
+      await this._loadAndPlayTrack(this.currentTrack, 0, wasPlaying);
       return;
     }
     await this._persistPlayback(true);

@@ -1,5 +1,5 @@
 const CACHE_VERSION = '__BUILD_VERSION__';
-const CACHE_REV = '2026-11-28-v5';
+const CACHE_REV = '2026-11-28-v6';
 const CACHE_NAME = `sonora-ios-shell-${CACHE_VERSION}-${CACHE_REV}`;
 
 const SHELL_ASSETS = [
@@ -14,7 +14,6 @@ const SHELL_ASSETS = [
   './src/offline.js',
   './src/modals.js',
   './src/player.js',
-  './src/youtube-oauth.js',
   './src/app.js',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
@@ -68,7 +67,7 @@ self.addEventListener('fetch', (event) => {
   // Static icon PNGs can safely use cache-first with background refresh
   if (url.pathname.includes('/icons/')) {
     event.respondWith(
-      caches.match(request).then((cached) => {
+      caches.match(request, { ignoreSearch: true }).then((cached) => {
         const net = fetch(request)
           .then((resp) => {
             if (resp && resp.ok) {
@@ -97,7 +96,9 @@ self.addEventListener('fetch', (event) => {
         return networkResp;
       })
       .catch(() =>
-        caches.match(request).then((cached) => cached || (request.mode === 'navigate' ? caches.match('./index.html') : undefined))
+        caches
+          .match(request, { ignoreSearch: true })
+          .then((cached) => cached || (request.mode === 'navigate' ? caches.match('./index.html') : undefined))
       )
   );
 });
