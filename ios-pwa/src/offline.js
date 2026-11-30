@@ -146,7 +146,7 @@ export class SonoraOfflineManager {
     const invalidSize =
       !blob ||
       blob.size < 1024 ||
-      (meta && (Number(meta.durationSeconds) || 0) > 10 && blob.size < MIN_OFFLINE_AUDIO_BYTES);
+      (meta && blob.size < MIN_OFFLINE_AUDIO_BYTES);
 
     if (invalidSize || isNonAudioMime(effectiveMime) || (await hasInvalidAudioPrefix(blob))) {
       await this.removeTrack(trackId).catch(() => {});
@@ -165,12 +165,10 @@ export class SonoraOfflineManager {
     const cache = this.isSupported() ? await caches.open(OFFLINE_CACHE_NAME).catch(() => null) : null;
     for (const item of list) {
       if (!item?.id) continue;
-      const smallForDuration =
-        Number(item.sizeBytes) > 0 &&
-        Number(item.sizeBytes) < MIN_OFFLINE_AUDIO_BYTES &&
-        (Number(item.durationSeconds) || 0) > 10;
+      const smallSize =
+        Number(item.sizeBytes) > 0 && Number(item.sizeBytes) < MIN_OFFLINE_AUDIO_BYTES;
 
-      if (smallForDuration || isNonAudioMime(item.mimeType)) {
+      if (smallSize || isNonAudioMime(item.mimeType)) {
         await this.removeTrack(item.id);
         removed++;
         continue;
@@ -179,7 +177,10 @@ export class SonoraOfflineManager {
       if (cache) {
         const match = await cache.match(cacheKeyForTrack(item.id)).catch(() => null);
         const checked = await this._validateCachedResponse(item.id, match);
-        if (!checked) removed++;
+        if (!checked) {
+          if (!match) await this.removeTrack(item.id).catch(() => {});
+          removed++;
+        }
       }
     }
     return removed;

@@ -188,7 +188,7 @@ class SonoraApp {
         formattedTotal: '0 КБ',
         formattedStale: '0 КБ'
       },
-      appVersionLabel: 'PWA (v1.8.0)'
+      appVersionLabel: 'PWA (v1.8.1)'
     };
 
     this.renderedTracks = new Map();

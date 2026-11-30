@@ -2265,12 +2265,12 @@ test('applyDocumentTheme synchronizes data-theme and meta[name="theme-color"] me
   assert.equal(darkMeta.getAttribute('media'), '(prefers-color-scheme: dark)');
 });
 
-test('SonoraApi tryInvidiousTier orders direct streams before local=true unless preferProxied is true', async () => {
+test('SonoraApi tryInvidiousTier prioritizes CORS-safe local=true ahead of IP-bound googlevideo.com streams', async () => {
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async (url) => {
       const s = String(url);
-      if (s.startsWith('https://invidious.nerdvpn.de/api/v1/videos/dQw4w9WgXcQ')) {
+      if (s.startsWith('https://echostreamz.com/api/v1/videos/dQw4w9WgXcQ')) {
         return new Response(
           JSON.stringify({
             title: 'Invidious Ordering Test',
@@ -2292,14 +2292,15 @@ test('SonoraApi tryInvidiousTier orders direct streams before local=true unless 
     };
 
     const api = new SonoraApi();
+    assert.equal(api._getInvidiousPool()[0], 'https://echostreamz.com');
     const excludePiped = new Set(api._getPipedPool());
 
-    const directFirst = await api.getStreamInfo('dQw4w9WgXcQ', 'HIGH', {
+    const defaultOrder = await api.getStreamInfo('dQw4w9WgXcQ', 'HIGH', {
       excludeGateways: excludePiped,
       preferProxied: false
     });
-    assert.ok(directFirst.streamCandidates[0].includes('googlevideo.com'));
-    assert.ok(directFirst.streamCandidates.some((u) => u.includes('local=true')));
+    assert.ok(defaultOrder.streamCandidates[0].includes('local=true'));
+    assert.ok(defaultOrder.streamCandidates.some((u) => u.includes('googlevideo.com')));
 
     const proxiedFirst = await api.getStreamInfo('dQw4w9WgXcQ', 'HIGH', {
       excludeGateways: excludePiped,
@@ -2338,7 +2339,7 @@ test('SonoraPlayer stops on initial playback failure without spinning gateways o
       }
     },
     async play() {
-      if (this.src.includes('bad-first.m4a')) {
+      if (this.src.includes('bad-')) {
         const err = new Error('Stream failed');
         err.name = 'NotSupportedError';
         throw err;
@@ -2450,5 +2451,154 @@ test('SonoraApi.getStreamInfo quickStart skips duplicate cooldown-cleared full-p
     assert.equal(fetchCount, totalNodes * 2);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('SonoraPlayer falls back across pre-fetched streamCandidates on initial load without error or skipping', async () => {
+  const { SonoraPlayer } = await import('../src/player.js');
+  const storage = new SonoraStorage();
+  await storage.init();
+
+  const listeners = new Map();
+  const playedUrls = [];
+  const mockAudio = {
+    src: '',
+    paused: true,
+    currentTime: 0,
+    duration: 153,
+    playbackRate: 1,
+    volume: 1,
+    muted: false,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(type) || []) {
+        await fn();
+      }
+    },
+    async play() {
+      if (!this.src.startsWith('blob:')) {
+        playedUrls.push(this.src);
+      }
+      if (this.src.includes('googlevideo-403')) {
+        const err = new Error('Forbidden');
+        err.name = 'NotSupportedError';
+        throw err;
+      }
+      this.paused = false;
+      await this.emit('play');
+      await this.emit('canplay');
+    },
+    pause() {
+      this.paused = true;
+    },
+    load() {}
+  };
+
+  let apiCalls = 0;
+  const fakeApi = {
+    clearHealthCooldowns() {},
+    reportStreamFailure() {},
+    async getStreamInfo(id) {
+      apiCalls += 1;
+      return {
+        engine: 'audio',
+        sourceType: 'invidious',
+        sourceKey: 'https://echostreamz.com',
+        streamUrl: `https://googlevideo-403.example/${id}.m4a`,
+        streamCandidates: [
+          `https://googlevideo-403.example/${id}.m4a`,
+          `https://echostreamz.com/latest_version?id=${id}&itag=140&local=true`
+        ],
+        mimeType: 'audio/mp4'
+      };
+    },
+    async fetchLyrics() {
+      return { synced: [], plain: '', source: '' };
+    }
+  };
+
+  const player = new SonoraPlayer({
+    api: fakeApi,
+    storage,
+    offline: null,
+    recommendations: null,
+    audioElement: mockAudio
+  });
+
+  const t1 = { id: 'v6v6zXyFQVE', title: 'Ер жүрегі', artist: 'Бауыржан Нұрмұхан', durationSeconds: 153 };
+  const t2 = { id: 'otherTrack1', title: 'Другой трек', artist: 'Artist', durationSeconds: 200 };
+
+  await player.playTrack(t1, [t1, t2]);
+
+  assert.equal(player.currentTrack.id, t1.id);
+  assert.equal(player.isPlaying, true);
+  assert.equal(player.getSnapshot().playbackError, '');
+  assert.equal(apiCalls >= 1, true);
+  assert.equal(
+    mockAudio.src,
+    'https://echostreamz.com/latest_version?id=v6v6zXyFQVE&itag=140&local=true'
+  );
+  assert.deepEqual(playedUrls, [
+    'https://googlevideo-403.example/v6v6zXyFQVE.m4a',
+    'https://echostreamz.com/latest_version?id=v6v6zXyFQVE&itag=140&local=true'
+  ]);
+});
+
+test('SonoraOfflineManager cleanupCorruptTracks removes 3KB entries even when durationSeconds is 0 or cache entry is missing', async () => {
+  const storage = new SonoraStorage();
+  await storage.init();
+  const mgr = new SonoraOfflineManager(storage);
+  const origCaches = globalThis.caches;
+  const storeMap = new Map();
+
+  try {
+    globalThis.caches = {
+      async open() {
+        return {
+          async match(k) {
+            return storeMap.get(k) || null;
+          },
+          async delete(k) {
+            return storeMap.delete(k);
+          }
+        };
+      }
+    };
+
+    await storage.saveDownloadedTrack({
+      id: 'noDur3kb001',
+      title: 'Corrupt Zero Dur',
+      artist: 'A',
+      durationSeconds: 0,
+      sizeBytes: 3072,
+      mimeType: 'audio/mp4',
+      downloadedAt: Date.now()
+    });
+    storeMap.set(
+      './offline-audio/noDur3kb001',
+      new Response(new Uint8Array(3072), { status: 200, headers: { 'content-type': 'audio/mp4' } })
+    );
+
+    await storage.saveDownloadedTrack({
+      id: 'orphanMeta1',
+      title: 'Orphaned Meta',
+      artist: 'A',
+      durationSeconds: 180,
+      sizeBytes: 4000000,
+      mimeType: 'audio/mp4',
+      downloadedAt: Date.now()
+    });
+
+    const cleaned = await mgr.cleanupCorruptTracks();
+    assert.equal(cleaned, 2);
+    assert.equal(mgr.isDownloaded('noDur3kb001'), false);
+    assert.equal(mgr.isDownloaded('orphanMeta1'), false);
+  } finally {
+    globalThis.caches = origCaches;
   }
 });

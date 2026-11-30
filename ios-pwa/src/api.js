@@ -2,25 +2,15 @@ import { formatUserErrorRu, parseTrackVersionInfo, sanitizeHttpsUrl, sanitizeTra
 
 export const DEFAULT_PIPED_INSTANCES = [
   'https://api.piped.private.coffee',
-  'https://pipedapi.ducks.party',
-  'https://pipedapi.adminforge.de',
-  'https://pipedapi.kavin.rocks',
-  'https://api.piped.projectsegfau.lt',
-  'https://pipedapi.in.projectsegfau.lt',
-  'https://pipedapi.r4fo.com',
-  'https://pipedapi.moomoo.me',
-  'https://pipedapi.ngn.tf'
+  'https://pipedapi.ducks.party'
 ];
 
 export const DEFAULT_INVIDIOUS_INSTANCES = [
+  'https://echostreamz.com',
+  'https://yt.chocolatemoo53.com',
   'https://invidious.nerdvpn.de',
-  'https://invidious.privacyredirect.com',
-  'https://iv.datura.network',
-  'https://inv.tux.pizza',
-  'https://invidious.jing.rocks',
-  'https://yewtu.be',
-  'https://invidious.fdn.fr',
-  'https://inv.nadeko.net'
+  'https://inv.nadeko.net',
+  'https://invidious.tiekoetter.com'
 ];
 
 export const DEFAULT_AUDIUS_NODES = [
@@ -180,10 +170,24 @@ function getAudioPlaybackSupport() {
   return { hls: true, webm: false, mp4: true };
 }
 
+function isIpBoundYoutubeUrl(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'googlevideo.com' || host.endsWith('.googlevideo.com');
+  } catch {
+    return false;
+  }
+}
+
+function isLbryUrl(url) {
+  const s = String(url || '').toLowerCase();
+  return s.includes('odycdn.com') || s.includes('lbry');
+}
+
 export function selectBestIosAudioStream(audioStreams = [], hlsUrl = null, quality = 'HIGH') {
   const effectiveQuality = resolveEffectiveQuality(quality);
   const support = getAudioPlaybackSupport();
-  const safeStreams = (Array.isArray(audioStreams) ? audioStreams : [])
+  const parsedStreams = (Array.isArray(audioStreams) ? audioStreams : [])
     .map((s) => ({
       url: sanitizeHttpsUrl(s?.url),
       bitrate: Number(s?.bitrate) || 0,
@@ -192,6 +196,8 @@ export function selectBestIosAudioStream(audioStreams = [], hlsUrl = null, quali
       format: String(s?.format || '')
     }))
     .filter((s) => Boolean(s.url));
+  const nonLbryStreams = parsedStreams.filter((s) => !isLbryUrl(s.url));
+  const safeStreams = nonLbryStreams.length > 0 ? nonLbryStreams : parsedStreams;
 
   const safeHls = support.hls ? sanitizeHttpsUrl(hlsUrl) : null;
   const m4aStreams = safeStreams.filter(isDirectAudioOrM4a);
@@ -528,24 +534,6 @@ export class SonoraApi {
   async warmUpPools() {
     const now = Date.now();
     const tasks = [];
-    if (now - this.pipedInstancesCache.fetchedAt > POOL_CACHE_TTL_MS) {
-      tasks.push(
-        this._fetchJson('https://piped-instances.kavin.rocks/', {}, 2400)
-          .then((list) => {
-            const urls = Array.isArray(list)
-              ? list
-                  .filter((item) => item?.api_url)
-                  .slice(0, 8)
-                  .map((item) => sanitizeCustomNodeUrl(item.api_url))
-                  .filter(Boolean)
-              : [];
-            if (urls.length > 0) {
-              this.pipedInstancesCache = { fetchedAt: Date.now(), urls };
-            }
-          })
-          .catch(() => {})
-      );
-    }
     if (now - this.invidiousInstancesCache.fetchedAt > POOL_CACHE_TTL_MS) {
       tasks.push(
         this._fetchJson('https://api.invidious.io/instances.json?sort_by=type,health,api', {}, 2400)
@@ -901,89 +889,124 @@ export class SonoraApi {
       return items.map(normalizePipedTrack).filter(Boolean).map((t) => ({ type: 'track', ...t }));
     };
 
-    try {
-      const { data: parsed } = await this._tryPipedPool(
-        `/search?q=${encodeURIComponent(query)}&filter=${encodeURIComponent(pipedFilter)}`,
-        {
-          validate: (json) => {
-            const out = parsePipedResults(json);
-            if (out.length === 0) throw new Error('Пустой ответ Piped');
-            return out;
-          }
-        }
-      );
-      if (parsed.length > 0) return parsed;
-    } catch (err) {
-      lastError = err;
-    }
-
-    if (filter === 'TRACKS') {
+    const searchYouTubeCatalog = async () => {
       try {
-        const { data: parsedAll } = await this._tryPipedPool(
-          `/search?q=${encodeURIComponent(query)}&filter=all`,
+        const { data: parsed } = await this._tryPipedPool(
+          `/search?q=${encodeURIComponent(query)}&filter=${encodeURIComponent(pipedFilter)}`,
           {
             validate: (json) => {
-              const tracks = (Array.isArray(json?.items) ? json.items : [])
-                .filter((it) => it.type === 'stream')
-                .map(normalizePipedTrack)
+              const out = parsePipedResults(json);
+              if (out.length === 0) throw new Error('Пустой ответ Piped');
+              return out;
+            }
+          }
+        );
+        if (parsed.length > 0) return parsed;
+      } catch (err) {
+        lastError = err;
+      }
+
+      if (filter === 'TRACKS') {
+        try {
+          const { data: parsedAll } = await this._tryPipedPool(
+            `/search?q=${encodeURIComponent(query)}&filter=all`,
+            {
+              validate: (json) => {
+                const tracks = (Array.isArray(json?.items) ? json.items : [])
+                  .filter((it) => it.type === 'stream')
+                  .map(normalizePipedTrack)
+                  .filter(Boolean)
+                  .map((t) => ({ type: 'track', ...t }));
+                if (tracks.length === 0) throw new Error('Пустой ответ Piped (all)');
+                return tracks;
+              }
+            }
+          );
+          if (parsedAll.length > 0) return parsedAll;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+
+      try {
+        const invType = filter === 'PLAYLISTS' ? 'playlist' : filter === 'ARTISTS' ? 'channel' : 'video';
+        const { data: invParsed } = await this._tryInvidiousPool(
+          `/api/v1/search?q=${encodeURIComponent(query)}&type=${invType}`,
+          {
+            validate: (invItems) => {
+              const arr = Array.isArray(invItems) ? invItems : [];
+              if (filter === 'PLAYLISTS') {
+                const playlists = arr
+                  .map((it) => ({
+                    type: 'playlist',
+                    id: String(it.playlistId || ''),
+                    title: it.title || 'Плейлист',
+                    artist: it.author || 'YouTube',
+                    thumbnailUrl: sanitizeHttpsUrl(it.playlistThumbnail) || '',
+                    trackCount: Number(it.videoCount) || 0
+                  }))
+                  .filter((p) => p.id);
+                if (playlists.length === 0) throw new Error('Пусто');
+                return playlists;
+              }
+              if (filter === 'ARTISTS') {
+                const artists = arr
+                  .map((it) => ({
+                    type: 'artist',
+                    id: String(it.authorId || it.author || ''),
+                    channelUrl: it.authorId ? `/channel/${it.authorId}` : '',
+                    title: it.author || 'Исполнитель',
+                    artist: formatSubscribersRu(it.subCount),
+                    thumbnailUrl: sanitizeHttpsUrl(it.authorThumbnails?.[0]?.url) || ''
+                  }))
+                  .filter((a) => a.title);
+                if (artists.length === 0) throw new Error('Пусто');
+                return artists;
+              }
+              const tracks = arr
+                .map(normalizeInvidiousTrack)
                 .filter(Boolean)
                 .map((t) => ({ type: 'track', ...t }));
-              if (tracks.length === 0) throw new Error('Пустой ответ Piped (all)');
+              if (tracks.length === 0) throw new Error('Пусто');
               return tracks;
             }
           }
         );
-        if (parsedAll.length > 0) return parsedAll;
+        if (invParsed.length > 0) return invParsed;
       } catch (err) {
         lastError = err;
       }
-    }
 
-    try {
-      const invType = filter === 'PLAYLISTS' ? 'playlist' : filter === 'ARTISTS' ? 'channel' : 'video';
-      const { data: invParsed } = await this._tryInvidiousPool(
-        `/api/v1/search?q=${encodeURIComponent(query)}&type=${invType}`,
-        {
-          validate: (invItems) => {
-            const arr = Array.isArray(invItems) ? invItems : [];
-            if (filter === 'PLAYLISTS') {
-              const playlists = arr
-                .map((it) => ({
-                  type: 'playlist',
-                  id: String(it.playlistId || ''),
-                  title: it.title || 'Плейлист',
-                  artist: it.author || 'YouTube',
-                  thumbnailUrl: sanitizeHttpsUrl(it.playlistThumbnail) || '',
-                  trackCount: Number(it.videoCount) || 0
-                }))
-                .filter((p) => p.id);
-              if (playlists.length === 0) throw new Error('Пусто');
-              return playlists;
-            }
-            if (filter === 'ARTISTS') {
-              const artists = arr
-                .map((it) => ({
-                  type: 'artist',
-                  id: String(it.authorId || it.author || ''),
-                  channelUrl: it.authorId ? `/channel/${it.authorId}` : '',
-                  title: it.author || 'Исполнитель',
-                  artist: formatSubscribersRu(it.subCount),
-                  thumbnailUrl: sanitizeHttpsUrl(it.authorThumbnails?.[0]?.url) || ''
-                }))
-                .filter((a) => a.title);
-              if (artists.length === 0) throw new Error('Пусто');
-              return artists;
-            }
-            const tracks = arr.map(normalizeInvidiousTrack).filter(Boolean).map((t) => ({ type: 'track', ...t }));
-            if (tracks.length === 0) throw new Error('Пусто');
-            return tracks;
+      return [];
+    };
+
+    if (isMoodTrending && filter === 'TRACKS') {
+      const [audSettled, ytSettled] = await Promise.allSettled([
+        this._searchAudius(query, query === 'popular music hits'),
+        searchYouTubeCatalog()
+      ]);
+      const audTracks =
+        audSettled.status === 'fulfilled' && Array.isArray(audSettled.value) ? audSettled.value : [];
+      const ytTracks =
+        ytSettled.status === 'fulfilled' && Array.isArray(ytSettled.value) ? ytSettled.value : [];
+
+      if (audTracks.length > 0 || ytTracks.length > 0) {
+        const merged = [];
+        const seen = new Set();
+        for (const item of [...audTracks.slice(0, 12), ...ytTracks.slice(0, 16)]) {
+          if (item?.id && !seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
           }
         }
-      );
-      if (invParsed.length > 0) return invParsed;
-    } catch (err) {
-      lastError = err;
+        return merged;
+      }
+      if (lastError) throw lastError;
+      return [];
     }
+
+    const ytResults = await searchYouTubeCatalog();
+    if (ytResults.length > 0) return ytResults;
 
     if (filter === 'TRACKS') {
       try {
@@ -1394,25 +1417,38 @@ export class SonoraApi {
 
             const chosenMatch = audioCandidates.find((c) => c?.url === selected.url);
             const support = getAudioPlaybackSupport();
+            const isSupportedStreamUrl = (u) => {
+              if (!u) return false;
+              if (isLbryUrl(u)) return false;
+              if (!support.hls && /\.m3u8(\?|#|$)|mpegurl|\/manifest\/hls|hls_playlist/i.test(String(u))) {
+                return false;
+              }
+              return true;
+            };
             const bestM4a = audioCandidates
-              .filter(isDirectAudioOrM4a)
+              .filter((c) => isDirectAudioOrM4a(c) && !isLbryUrl(c?.url))
               .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
             const bestWebm = support.webm
               ? audioCandidates
                   .filter((c) => {
                     const mime = String(c?.mimeType || '').toLowerCase();
-                    return mime.includes('webm') || String(c?.codec || '').toLowerCase().includes('opus');
+                    return (
+                      !isLbryUrl(c?.url) &&
+                      (mime.includes('webm') || String(c?.codec || '').toLowerCase().includes('opus'))
+                    );
                   })
                   .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0]
               : null;
 
-            const streamCandidates = this._buildStreamCandidates([
-              selected.url,
-              bestM4a?.url,
-              bestWebm?.url,
-              selected.fallbackUrl,
-              chosenMatch?.directUrl
-            ]);
+            const streamCandidates = this._buildStreamCandidates(
+              [
+                selected.url,
+                bestM4a?.url,
+                bestWebm?.url,
+                selected.fallbackUrl,
+                chosenMatch?.directUrl
+              ].filter(isSupportedStreamUrl)
+            );
             if (streamCandidates.length === 0) throw new Error('Пустой список аудиопотоков');
 
             return {
@@ -1477,7 +1513,8 @@ export class SonoraApi {
               ? `${invBase}/latest_version?id=${encodeURIComponent(cleanId)}&itag=251&local=true`
               : null;
             const selected = selectBestIosAudioStream(formats, inv?.hlsUrl, quality);
-            const rawCandidates = preferProxied
+            const useProxyFirst = preferProxied || !selected?.url || isIpBoundYoutubeUrl(selected.url);
+            const rawCandidates = useProxyFirst
               ? [invProxiedM4a, invProxiedWebm, selected?.url, ...muxedFormats, selected?.fallbackUrl]
               : [selected?.url, invProxiedM4a, invProxiedWebm, ...muxedFormats, selected?.fallbackUrl];
             const streamCandidates = this._buildStreamCandidates(rawCandidates);
@@ -1499,7 +1536,7 @@ export class SonoraApi {
               streamCandidates,
               proxyCacheUrl: invProxiedM4a,
               fallbackUrl: streamCandidates[1] || null,
-              mimeType: selected?.mimeType || 'audio/mp4',
+              mimeType: useProxyFirst ? 'audio/mp4' : selected?.mimeType || 'audio/mp4',
               relatedTracks: (Array.isArray(inv.recommendedVideos) ? inv.recommendedVideos : [])
                 .map(normalizeInvidiousTrack)
                 .filter(Boolean)
@@ -1510,26 +1547,46 @@ export class SonoraApi {
       return invResult || null;
     };
 
-    const tiers = preferProxied ? [tryInvidiousTier, tryPipedTier] : [tryPipedTier, tryInvidiousTier];
-    for (const runTier of tiers) {
-      try {
-        const res = await runTier();
-        if (res) return res;
-      } catch {
-        // Continue to next tier
+    const runParallelOrOrdered = async () => {
+      const hasCustomPiped = Boolean(this._getConfig().customApiBaseUrl);
+      if (hasCustomPiped) {
+        const tiers = preferProxied ? [tryInvidiousTier, tryPipedTier] : [tryPipedTier, tryInvidiousTier];
+        for (const runTier of tiers) {
+          try {
+            const res = await runTier();
+            if (res) return res;
+          } catch {
+            // Continue to next tier
+          }
+        }
+        return null;
       }
-    }
+
+      const orderedTasks = preferProxied
+        ? [tryInvidiousTier, tryPipedTier]
+        : [tryPipedTier, tryInvidiousTier];
+      try {
+        const winner = await Promise.any(
+          orderedTasks.map(async (fn) => {
+            const res = await fn();
+            if (!res) throw new Error('Empty stream result');
+            return res;
+          })
+        );
+        if (winner) return winner;
+      } catch {
+        // Both tiers failed
+      }
+      return null;
+    };
+
+    const firstRes = await runParallelOrOrdered();
+    if (firstRes) return firstRes;
 
     if (this.unhealthyUntil.size > 0 && !quickStart) {
       this.clearHealthCooldowns();
-      for (const runTier of tiers) {
-        try {
-          const res = await runTier();
-          if (res) return res;
-        } catch {
-          // Exhausted all mirrors
-        }
-      }
+      const retryRes = await runParallelOrOrdered();
+      if (retryRes) return retryRes;
     }
 
     throw new Error(

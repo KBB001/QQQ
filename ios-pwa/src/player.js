@@ -746,75 +746,85 @@ export class SonoraPlayer {
     const allowGatewayRotation = Boolean(this._hasStartedAudioForSeq);
 
     try {
-      if (allowGatewayRotation) {
-        while (this._trackLoadSeq === seq && this.currentTrack?.id === track.id) {
-          // 1. Try remaining URL candidates from the current extractor
-          while (this.candidateIndex + 1 < this.activeStreamCandidates.length) {
-            this.candidateIndex += 1;
-            const nextUrl = this.activeStreamCandidates[this.candidateIndex];
-            const status = await this._tryPlayCandidateUrl(nextUrl, seq, resumePos);
-            if (status === 'ok') {
-              this._hasStartedAudioForSeq = true;
-              this.playbackError = '';
-              return;
-            }
-            if (status === 'blocked' || status === 'aborted') {
-              return;
-            }
-          }
-
-          // 2. Exhausted candidates on this gateway -> report failure & rotate to next extractor
-          if (this.activeSourceKey) {
-            this.failedGateways.add(this.activeSourceKey);
-            this.api.reportStreamFailure?.(this.activeSourceKey);
-          }
-
-          if (this.extractorRetries >= this.maxExtractorRetries || track.id.startsWith('aud:')) {
-            break;
-          }
-
-          this.extractorRetries += 1;
-          this.streamCache.delete(track.id);
-          this.isBuffering = true;
-          this._emit();
-
-          let freshInfo = null;
-          try {
-            freshInfo = await this.api.getStreamInfo(track.id, this.storage.settings.audioQuality, {
-              excludeGateways: this.failedGateways,
-              preferProxied: this.extractorRetries >= 1
-            });
-          } catch {
-            if (this._trackLoadSeq !== seq) return;
-            break;
-          }
-
-          if (this._trackLoadSeq !== seq || this.currentTrack?.id !== track.id) return;
-
-          const candidates =
-            Array.isArray(freshInfo?.streamCandidates) && freshInfo.streamCandidates.length > 0
-              ? freshInfo.streamCandidates
-              : [freshInfo?.streamUrl].filter(Boolean);
-
-          if (candidates.length === 0) {
-            break;
-          }
-
-          this.streamCache.set(track.id, { fetchedAt: Date.now(), info: freshInfo });
-          this.activeStreamCandidates = candidates;
-          this.candidateIndex = 0;
-          this.activeSourceKey = freshInfo.sourceKey || null;
-          this.sourceType = freshInfo.sourceType || 'audio';
-
-          const status = await this._tryPlayCandidateUrl(candidates[0], seq, resumePos);
+      while (this._trackLoadSeq === seq && this.currentTrack?.id === track.id) {
+        // 1. Always try remaining URL candidates already returned by the active extractor
+        while (this.candidateIndex + 1 < this.activeStreamCandidates.length) {
+          this.candidateIndex += 1;
+          const nextUrl = this.activeStreamCandidates[this.candidateIndex];
+          const status = await this._tryPlayCandidateUrl(nextUrl, seq, resumePos);
           if (status === 'ok') {
             this._hasStartedAudioForSeq = true;
             this.playbackError = '';
+            this._consecutiveTrackErrors = 0;
+            await this._commitSessionStart(this.currentTrack || track, seq);
+            await this._persistPlayback(true);
+            this._runDeferredPostPlayTasks(seq, this.currentTrack || track);
             return;
           }
           if (status === 'blocked' || status === 'aborted') {
             return;
           }
+        }
+
+        if (!allowGatewayRotation) {
+          break;
+        }
+
+        // 2. Exhausted candidates on this gateway -> report failure & rotate to next extractor
+        if (this.activeSourceKey) {
+          this.failedGateways.add(this.activeSourceKey);
+          this.api.reportStreamFailure?.(this.activeSourceKey);
+        }
+
+        if (this.extractorRetries >= this.maxExtractorRetries || track.id.startsWith('aud:')) {
+          break;
+        }
+
+        this.extractorRetries += 1;
+        this.streamCache.delete(track.id);
+        this.isBuffering = true;
+        this._emit();
+
+        let freshInfo = null;
+        try {
+          freshInfo = await this.api.getStreamInfo(track.id, this.storage.settings.audioQuality, {
+            excludeGateways: this.failedGateways,
+            preferProxied: this.extractorRetries >= 1
+          });
+        } catch {
+          if (this._trackLoadSeq !== seq) return;
+          break;
+        }
+
+        if (this._trackLoadSeq !== seq || this.currentTrack?.id !== track.id) return;
+
+        const candidates =
+          Array.isArray(freshInfo?.streamCandidates) && freshInfo.streamCandidates.length > 0
+            ? freshInfo.streamCandidates
+            : [freshInfo?.streamUrl].filter(Boolean);
+
+        if (candidates.length === 0) {
+          break;
+        }
+
+        this.streamCache.set(track.id, { fetchedAt: Date.now(), info: freshInfo });
+        this.activeStreamCandidates = candidates;
+        this.candidateIndex = 0;
+        this.activeSourceKey = freshInfo.sourceKey || null;
+        this.sourceType = freshInfo.sourceType || 'audio';
+
+        const status = await this._tryPlayCandidateUrl(candidates[0], seq, resumePos);
+        if (status === 'ok') {
+          this._hasStartedAudioForSeq = true;
+          this.playbackError = '';
+          this._consecutiveTrackErrors = 0;
+          await this._commitSessionStart(this.currentTrack || track, seq);
+          await this._persistPlayback(true);
+          this._runDeferredPostPlayTasks(seq, this.currentTrack || track);
+          return;
+        }
+        if (status === 'blocked' || status === 'aborted') {
+          return;
         }
       }
 
