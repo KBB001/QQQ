@@ -46,8 +46,14 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.MainActivity
 import com.example.R
+import com.example.data.repository.PlaybackPersistenceStore
+import com.example.domain.model.Track
 import com.example.playback.SonoraPlaybackService
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -62,32 +68,55 @@ object SonoraWidgetKeys {
     val IS_PLAYING = booleanPreferencesKey("widget_is_playing")
 }
 
+internal data class WidgetDisplayState(
+    val title: String,
+    val artist: String,
+    val artworkUrl: String,
+    val isPlaying: Boolean
+)
+
 class SonoraWidget : GlanceAppWidget() {
 
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val coverFile = File(File(context.cacheDir, ARTWORK_CACHE_DIR), ARTWORK_FILE_NAME)
-        val cachedCoverBitmap = withContext(Dispatchers.IO) {
-            if (coverFile.exists() && coverFile.length() > 0L) {
-                runCatching { BitmapFactory.decodeFile(coverFile.absolutePath) }.getOrNull()
+        val (cachedCoverBitmap, fallbackTrack) = withContext(Dispatchers.IO) {
+            val coverFile = File(File(context.cacheDir, ARTWORK_CACHE_DIR), ARTWORK_FILE_NAME)
+            val persistedTrack = runCatching {
+                PlaybackPersistenceStore(context).readPlaybackState()?.let { persisted ->
+                    persisted.queue.getOrNull(persisted.currentIndex)
+                }
+            }.getOrNull()
+
+            if (persistedTrack != null && !coverFile.exists() && persistedTrack.thumbnailUrl.isNotBlank()) {
+                coverCacheMutex.withLock {
+                    syncWidgetCoverCache(context, persistedTrack.thumbnailUrl)
+                }
+            }
+
+            val bitmap = if (coverFile.exists() && coverFile.length() > 0L) {
+                runCatching { decodeSampledBitmap(coverFile.absolutePath, WIDGET_COVER_SIZE_PX) }.getOrNull()
             } else {
                 null
             }
+            bitmap to persistedTrack
         }
 
         provideContent {
             val prefs = currentState<androidx.datastore.preferences.core.Preferences>()
-            val title = prefs[SonoraWidgetKeys.TRACK_TITLE] ?: "Sonora"
-            val artist = prefs[SonoraWidgetKeys.TRACK_ARTIST] ?: "Нажмите для воспроизведения"
-            val artworkUrl = prefs[SonoraWidgetKeys.TRACK_ARTWORK_URL].orEmpty()
-            val isPlaying = prefs[SonoraWidgetKeys.IS_PLAYING] ?: false
+            val display = resolveWidgetDisplayState(
+                prefTitle = prefs[SonoraWidgetKeys.TRACK_TITLE],
+                prefArtist = prefs[SonoraWidgetKeys.TRACK_ARTIST],
+                prefArtworkUrl = prefs[SonoraWidgetKeys.TRACK_ARTWORK_URL],
+                prefIsPlaying = prefs[SonoraWidgetKeys.IS_PLAYING],
+                persistedTrack = fallbackTrack
+            )
 
             WidgetContent(
-                title = title,
-                artist = artist,
-                coverBitmap = if (artworkUrl.isNotBlank()) cachedCoverBitmap else null,
-                isPlaying = isPlaying
+                title = display.title,
+                artist = display.artist,
+                coverBitmap = if (display.artworkUrl.isNotBlank()) cachedCoverBitmap else null,
+                isPlaying = display.isPlaying
             )
         }
     }
@@ -209,6 +238,67 @@ class SonoraWidget : GlanceAppWidget() {
         private const val ARTWORK_FILE_NAME = "current_cover.jpg"
         private const val ARTWORK_URL_FILE_NAME = "current_cover_url.txt"
         private const val WIDGET_COVER_SIZE_PX = 160
+        private val coverCacheMutex = Mutex()
+
+        internal fun resolveWidgetDisplayState(
+            prefTitle: String?,
+            prefArtist: String?,
+            prefArtworkUrl: String?,
+            prefIsPlaying: Boolean?,
+            persistedTrack: Track?
+        ): WidgetDisplayState {
+            val title = prefTitle?.takeIf { it.isNotBlank() }
+                ?: persistedTrack?.title?.takeIf { it.isNotBlank() }
+                ?: "Sonora"
+            val artist = prefArtist?.takeIf { it.isNotBlank() }
+                ?: persistedTrack?.artist?.takeIf { it.isNotBlank() }
+                ?: "Нажмите для воспроизведения"
+            val artworkUrl = when {
+                prefArtworkUrl != null -> prefArtworkUrl
+                prefTitle == null -> persistedTrack?.thumbnailUrl.orEmpty()
+                else -> ""
+            }
+            return WidgetDisplayState(
+                title = title,
+                artist = artist,
+                artworkUrl = artworkUrl,
+                isPlaying = prefIsPlaying ?: false
+            )
+        }
+
+        suspend fun hydrateFromPersistenceIfNeeded(context: Context) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val persisted = PlaybackPersistenceStore(context).readPlaybackState() ?: return@runCatching
+                    val track = persisted.queue.getOrNull(persisted.currentIndex) ?: return@runCatching
+                    val manager = GlanceAppWidgetManager(context)
+                    val glanceIds = manager.getGlanceIds(SonoraWidget::class.java)
+                    if (glanceIds.isEmpty()) return@runCatching
+                    coverCacheMutex.withLock {
+                        syncWidgetCoverCache(context, track.thumbnailUrl)
+                        glanceIds.forEach { glanceId ->
+                            var updated = false
+                            updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+                                if (prefs[SonoraWidgetKeys.TRACK_TITLE].isNullOrBlank()) {
+                                    updated = true
+                                    prefs.toMutablePreferences().apply {
+                                        this[SonoraWidgetKeys.TRACK_TITLE] = track.title
+                                        this[SonoraWidgetKeys.TRACK_ARTIST] = track.artist
+                                        this[SonoraWidgetKeys.TRACK_ARTWORK_URL] = track.thumbnailUrl
+                                        this[SonoraWidgetKeys.IS_PLAYING] = false
+                                    }
+                                } else {
+                                    prefs
+                                }
+                            }
+                            if (updated) {
+                                SonoraWidget().update(context, glanceId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         suspend fun updateAllWidgets(
             context: Context,
@@ -218,20 +308,22 @@ class SonoraWidget : GlanceAppWidget() {
             isPlaying: Boolean
         ) {
             withContext(Dispatchers.IO) {
-                runCatching {
-                    syncWidgetCoverCache(context, artworkUrl)
-                    val manager = GlanceAppWidgetManager(context)
-                    val glanceIds = manager.getGlanceIds(SonoraWidget::class.java)
-                    glanceIds.forEach { glanceId ->
-                        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
-                            prefs.toMutablePreferences().apply {
-                                this[SonoraWidgetKeys.TRACK_TITLE] = title
-                                this[SonoraWidgetKeys.TRACK_ARTIST] = artist
-                                this[SonoraWidgetKeys.TRACK_ARTWORK_URL] = artworkUrl
-                                this[SonoraWidgetKeys.IS_PLAYING] = isPlaying
+                coverCacheMutex.withLock {
+                    runCatching {
+                        syncWidgetCoverCache(context, artworkUrl)
+                        val manager = GlanceAppWidgetManager(context)
+                        val glanceIds = manager.getGlanceIds(SonoraWidget::class.java)
+                        glanceIds.forEach { glanceId ->
+                            updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+                                prefs.toMutablePreferences().apply {
+                                    this[SonoraWidgetKeys.TRACK_TITLE] = title
+                                    this[SonoraWidgetKeys.TRACK_ARTIST] = artist
+                                    this[SonoraWidgetKeys.TRACK_ARTWORK_URL] = artworkUrl
+                                    this[SonoraWidgetKeys.IS_PLAYING] = isPlaying
+                                }
                             }
+                            SonoraWidget().update(context, glanceId)
                         }
-                        SonoraWidget().update(context, glanceId)
                     }
                 }
             }
@@ -240,10 +332,12 @@ class SonoraWidget : GlanceAppWidget() {
         private fun syncWidgetCoverCache(context: Context, artworkUrl: String) {
             val dir = File(context.cacheDir, ARTWORK_CACHE_DIR).apply { mkdirs() }
             val coverFile = File(dir, ARTWORK_FILE_NAME)
+            val tmpCoverFile = File(dir, "$ARTWORK_FILE_NAME.tmp")
             val urlFile = File(dir, ARTWORK_URL_FILE_NAME)
 
             if (artworkUrl.isBlank()) {
                 if (coverFile.exists()) coverFile.delete()
+                if (tmpCoverFile.exists()) tmpCoverFile.delete()
                 if (urlFile.exists()) urlFile.delete()
                 return
             }
@@ -264,7 +358,7 @@ class SonoraWidget : GlanceAppWidget() {
                 }
                 if (connection.responseCode !in 200..299) return
                 val bytes = connection.inputStream.use { it.readBytes() }
-                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+                val decoded = decodeSampledBitmapFromBytes(bytes, WIDGET_COVER_SIZE_PX) ?: return
                 val scaled = Bitmap.createScaledBitmap(
                     decoded,
                     WIDGET_COVER_SIZE_PX,
@@ -274,22 +368,83 @@ class SonoraWidget : GlanceAppWidget() {
                 if (scaled !== decoded) {
                     decoded.recycle()
                 }
-                FileOutputStream(coverFile).use { out ->
+                FileOutputStream(tmpCoverFile).use { out ->
                     scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    out.fd.sync()
                 }
                 scaled.recycle()
-                urlFile.writeText(artworkUrl)
+                if (tmpCoverFile.exists() && tmpCoverFile.length() > 0L) {
+                    if (coverFile.exists()) coverFile.delete()
+                    if (!tmpCoverFile.renameTo(coverFile)) {
+                        tmpCoverFile.copyTo(coverFile, overwrite = true)
+                        tmpCoverFile.delete()
+                    }
+                    urlFile.writeText(artworkUrl)
+                }
             } catch (_: Exception) {
+                if (tmpCoverFile.exists()) tmpCoverFile.delete()
                 // Keep previous/fallback artwork quietly if cover download fails
             } finally {
                 connection?.disconnect()
             }
+        }
+
+        private fun decodeSampledBitmap(path: String, reqSize: Int): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, reqSize, reqSize)
+            }
+            return BitmapFactory.decodeFile(path, opts)
+        }
+
+        private fun decodeSampledBitmapFromBytes(bytes: ByteArray, reqSize: Int): Bitmap? {
+            if (bytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, reqSize, reqSize)
+            }
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }
+
+        private fun calculateInSampleSize(
+            rawWidth: Int,
+            rawHeight: Int,
+            reqWidth: Int,
+            reqHeight: Int
+        ): Int {
+            var inSampleSize = 1
+            if (rawHeight > reqHeight || rawWidth > reqWidth) {
+                val halfHeight = rawHeight / 2
+                val halfWidth = rawWidth / 2
+                while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                    inSampleSize *= 2
+                }
+            }
+            return inSampleSize.coerceAtLeast(1)
         }
     }
 }
 
 class SonoraWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = SonoraWidget()
+
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: android.appwidget.AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        super.onUpdate(context, appWidgetManager, appWidgetIds)
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                SonoraWidget.hydrateFromPersistenceIfNeeded(context)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
 }
 
 private suspend fun dispatchMediaAction(

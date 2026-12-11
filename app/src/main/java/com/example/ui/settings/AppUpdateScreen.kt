@@ -386,15 +386,19 @@ fun AppUpdateScreen(
                                     }
                                 }
 
-                                OutlinedButton(
-                                    onClick = { triggerInstall(updateState.apkFile, bypassCompatibility = true) },
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("update_install_apk_button")
+                                if (compatibility is ApkInstallCompatibility.SignatureMismatch ||
+                                    compatibility is ApkInstallCompatibility.VersionDowngrade
                                 ) {
-                                    Text("Установить обновление", fontWeight = FontWeight.SemiBold)
+                                    OutlinedButton(
+                                        onClick = { triggerInstall(updateState.apkFile, bypassCompatibility = true) },
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("update_force_install_apk_button")
+                                    ) {
+                                        Text("Всё равно открыть установщик", fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -407,7 +411,7 @@ fun AppUpdateScreen(
                                 viewModel.startUpdateDownload(
                                     info = updateState.info,
                                     onReadyToInstall = { downloadedFile ->
-                                        when (ApkInstaller.checkInstallCompatibility(context, downloadedFile)) {
+                                        when (val check = ApkInstaller.checkInstallCompatibility(context, downloadedFile)) {
                                             is ApkInstallCompatibility.Compatible -> triggerInstall(downloadedFile)
                                             is ApkInstallCompatibility.SignatureMismatch -> {
                                                 onShowMessage("Ключ подписи отличается — следуйте инструкции на экране для переустановки с бэкапом")
@@ -415,7 +419,12 @@ fun AppUpdateScreen(
                                             is ApkInstallCompatibility.VersionDowngrade -> {
                                                 onShowMessage("Версия APK ниже установленной — сохраните бэкап для переустановки")
                                             }
-                                            else -> Unit
+                                            is ApkInstallCompatibility.PackageMismatch -> {
+                                                onShowMessage("Скачанный APK относится к другому пакету (${check.archivePackage})")
+                                            }
+                                            ApkInstallCompatibility.InvalidArchive -> {
+                                                onShowMessage("APK-файл повреждён. Повторите загрузку.")
+                                            }
                                         }
                                     },
                                     onError = onShowMessage

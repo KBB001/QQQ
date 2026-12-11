@@ -31,6 +31,9 @@ class DownloadForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var isForegroundStarted = false
+    private var lastNotificationUpdateAtMs = 0L
+    private var lastNotifiedQueueSize = -1
+    private var lastNotifiedTrackId: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -69,15 +72,28 @@ class DownloadForegroundService : Service() {
                 ids to progressMap
             }.collectLatest { (ids, progressMap) ->
                 if (ids.isEmpty()) {
+                    lastNotifiedQueueSize = 0
+                    lastNotifiedTrackId = null
                     stopForegroundCompat()
                     stopSelf()
                 } else {
+                    val activeTrackId = pickActiveTrackProgress(ids, progressMap)?.trackId
+                    val now = System.currentTimeMillis()
+                    val shouldNotify = !isForegroundStarted ||
+                        ids.size != lastNotifiedQueueSize ||
+                        activeTrackId != lastNotifiedTrackId ||
+                        (now - lastNotificationUpdateAtMs) >= NOTIFICATION_THROTTLE_MS
+                    if (!shouldNotify) return@collectLatest
+
+                    lastNotificationUpdateAtMs = now
+                    lastNotifiedQueueSize = ids.size
+                    lastNotifiedTrackId = activeTrackId
                     val notification = buildNotification(ids, progressMap)
                     if (!isForegroundStarted) {
                         startForegroundCompat(notification)
                     } else {
                         val nm = getSystemService(NotificationManager::class.java)
-                        nm?.notify(NOTIFICATION_ID, notification)
+                        runCatching { nm?.notify(NOTIFICATION_ID, notification) }
                     }
                 }
             }
@@ -127,11 +143,20 @@ class DownloadForegroundService : Service() {
         }
     }
 
+    private fun pickActiveTrackProgress(
+        downloadingIds: Set<String>,
+        progressMap: Map<String, TrackDownloadProgress>
+    ): TrackDownloadProgress? {
+        return downloadingIds
+            .mapNotNull { progressMap[it] }
+            .maxByOrNull { it.downloadedBytes }
+    }
+
     private fun buildNotification(
         downloadingIds: Set<String>,
         progressMap: Map<String, TrackDownloadProgress>
     ): Notification {
-        val activeProgress = downloadingIds.firstNotNullOfOrNull { progressMap[it] }
+        val activeProgress = pickActiveTrackProgress(downloadingIds, progressMap)
         val remainingCount = downloadingIds.size
         val titleText = if (remainingCount > 1) {
             "Загрузка треков ($remainingCount в очереди)"
@@ -197,5 +222,6 @@ class DownloadForegroundService : Service() {
         const val ACTION_CANCEL_ALL = "com.example.action.DOWNLOAD_CANCEL_ALL"
         private const val CHANNEL_ID = "sonora_downloads"
         private const val NOTIFICATION_ID = 4102
+        private const val NOTIFICATION_THROTTLE_MS = 350L
     }
 }

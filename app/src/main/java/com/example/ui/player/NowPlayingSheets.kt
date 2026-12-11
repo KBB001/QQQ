@@ -145,7 +145,9 @@ internal fun NowPlayingQueueSheetContent(
                         IconButton(
                             onClick = { onMoveQueueItem(index, index - 1) },
                             enabled = index > 0,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("queue_move_up_$index")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowUp,
@@ -156,7 +158,9 @@ internal fun NowPlayingQueueSheetContent(
                         IconButton(
                             onClick = { onMoveQueueItem(index, index + 1) },
                             enabled = index < playback.queue.lastIndex,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("queue_move_down_$index")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -185,6 +189,7 @@ internal fun NowPlayingQueueSheetContent(
 
 @Composable
 internal fun LyricsSheetContent(
+    trackKey: String?,
     lyricsState: LyricsUiState,
     defaultArtist: String,
     defaultTitle: String,
@@ -195,9 +200,9 @@ internal fun LyricsSheetContent(
 ) {
     val progress by progressFlow.collectAsStateWithLifecycle()
     val positionMs = progress.positionMs
-    var showManualSearch by remember(defaultArtist, defaultTitle) { mutableStateOf(false) }
-    var artistInput by remember(defaultArtist) { mutableStateOf(defaultArtist) }
-    var titleInput by remember(defaultTitle) { mutableStateOf(defaultTitle) }
+    var showManualSearch by remember(trackKey) { mutableStateOf(false) }
+    var artistInput by remember(trackKey, defaultArtist) { mutableStateOf(defaultArtist) }
+    var titleInput by remember(trackKey, defaultTitle) { mutableStateOf(defaultTitle) }
 
     Column(
         modifier = Modifier

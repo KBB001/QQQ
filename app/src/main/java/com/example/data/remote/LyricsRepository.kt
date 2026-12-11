@@ -10,7 +10,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -19,7 +18,12 @@ import kotlin.math.abs
 class LyricsRepository @Inject constructor(
     private val okHttpClient: OkHttpClient
 ) {
-    private val lyricsCache = ConcurrentHashMap<String, LyricsResult>()
+    private val cacheLock = Any()
+    private val lyricsCache = object : LinkedHashMap<String, LyricsResult>(MAX_CACHE_SIZE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsResult>?): Boolean {
+            return size > MAX_CACHE_SIZE
+        }
+    }
 
     suspend fun fetchLyrics(
         title: String,
@@ -40,9 +44,9 @@ class LyricsRepository @Inject constructor(
                 return@withContext Result.failure(NoSuchElementException("Текст песни не найден"))
             }
 
-            val cacheKey = "${resolvedArtist.lowercase()}|${resolvedTitle.lowercase()}"
+            val cacheKey = buildCacheKey(resolvedArtist, resolvedTitle)
             if (!isManualOverride) {
-                lyricsCache[cacheKey]?.let { cached ->
+                synchronized(cacheLock) { lyricsCache[cacheKey] }?.let { cached ->
                     return@withContext Result.success(cached)
                 }
             }
@@ -82,10 +86,28 @@ class LyricsRepository @Inject constructor(
                 }
             }
 
+            // 2b. Cyrillic ё -> е normalized retry if original lookup missed
+            val normalizedArtist = normalizeCyrillicForSearch(resolvedArtist)
+            val normalizedTitle = normalizeCyrillicForSearch(resolvedTitle)
+            if (normalizedArtist != resolvedArtist || normalizedTitle != resolvedTitle) {
+                val normalizedQuery = listOf(normalizedArtist, normalizedTitle)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                val normalizedUrl = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
+                    .addQueryParameter("q", normalizedQuery)
+                    .build()
+                fetchJsonArray(normalizedUrl.toString())?.let { array ->
+                    pickBestSearchMatch(array, durationSeconds)?.let { result ->
+                        cacheLyrics(cacheKey, result)
+                        return@withContext Result.success(result)
+                    }
+                }
+            }
+
             // 3. Title-only fallback when channel/artist metadata didn't match LRCLIB index
             if (resolvedArtist.isNotBlank()) {
                 val titleOnlyUrl = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
-                    .addQueryParameter("track_name", resolvedTitle)
+                    .addQueryParameter("track_name", normalizedTitle)
                     .build()
                 fetchJsonArray(titleOnlyUrl.toString())?.let { array ->
                     pickBestSearchMatch(array, durationSeconds)?.let { result ->
@@ -171,14 +193,28 @@ class LyricsRepository @Inject constructor(
         return bestResult
     }
 
-    private fun cacheLyrics(key: String, result: LyricsResult) {
-        if (lyricsCache.size >= MAX_CACHE_SIZE) {
-            val firstKey = lyricsCache.keys.firstOrNull()
-            if (firstKey != null) {
-                lyricsCache.remove(firstKey)
-            }
+    internal fun buildCacheKey(artist: String, title: String): String {
+        return "${normalizeCyrillicForSearch(artist).lowercase()}|${normalizeCyrillicForSearch(title).lowercase()}"
+    }
+
+    internal fun normalizeCyrillicForSearch(value: String): String {
+        return value
+            .replace('ё', 'е')
+            .replace('Ё', 'Е')
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+    }
+
+    internal fun cacheSize(): Int = synchronized(cacheLock) { lyricsCache.size }
+
+    internal fun hasCachedKey(key: String): Boolean = synchronized(cacheLock) {
+        lyricsCache.containsKey(key)
+    }
+
+    internal fun cacheLyrics(key: String, result: LyricsResult) {
+        synchronized(cacheLock) {
+            lyricsCache[key] = result
         }
-        lyricsCache[key] = result
     }
 
     private fun fetchJsonObject(url: String): JSONObject? {

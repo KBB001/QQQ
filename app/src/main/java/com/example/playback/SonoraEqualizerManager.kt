@@ -360,9 +360,66 @@ class SonoraEqualizerManager @Inject constructor(
     }
 
     fun resetToFlat() {
-        selectPreset(0)
-        setBassBoostStrength(0)
-        setVirtualizerEnabled(false)
+        userModifiedConfig = true
+        val eq = equalizer
+        val keepEnabled = desiredConfig.isEnabled
+        if (eq != null) {
+            runCatching {
+                val numBands = eq.numberOfBands.toInt()
+                val range = eq.bandLevelRange
+                val minMb = range.getOrElse(0) { -1500 }
+                val maxMb = range.getOrElse(1) { 1500 }
+                if (eq.numberOfPresets > 0) {
+                    runCatching { eq.usePreset(0.toShort()) }
+                }
+                for (bandIdx in 0 until numBands) {
+                    eq.setBandLevel(bandIdx.toShort(), 0.toShort().coerceIn(minMb, maxMb))
+                }
+                val levels = (0 until numBands).map { eq.getBandLevel(it.toShort()) }
+                applyBassBoostHardware(keepEnabled, 0)
+                applyVirtualizerHardware(false, desiredConfig.virtualizerStrength)
+                desiredConfig = desiredConfig.copy(
+                    isEnabled = keepEnabled,
+                    selectedPresetIndex = 0,
+                    bandLevels = levels,
+                    customBandsApplied = false,
+                    bassBoostStrength = 0,
+                    virtualizerEnabled = false
+                )
+                _state.update {
+                    it.copy(
+                        isEnabled = eq.enabled,
+                        selectedPresetIndex = 0,
+                        bandLevels = levels,
+                        customBandsApplied = false,
+                        bassBoostStrength = 0,
+                        virtualizerEnabled = false
+                    )
+                }
+                persistDesiredConfig()
+            }
+        } else {
+            val flatLevels = DEFAULT_FLAT_LEVELS
+            desiredConfig = desiredConfig.copy(
+                isEnabled = keepEnabled,
+                selectedPresetIndex = 0,
+                bandLevels = flatLevels,
+                customBandsApplied = false,
+                bassBoostStrength = 0,
+                virtualizerEnabled = false
+            )
+            _state.update {
+                it.copy(
+                    isEnabled = keepEnabled,
+                    selectedPresetIndex = 0,
+                    bandLevels = flatLevels,
+                    customBandsApplied = false,
+                    bassBoostStrength = 0,
+                    virtualizerEnabled = false
+                )
+            }
+            persistDesiredConfig()
+        }
     }
 
     suspend fun getPersistedConfigSnapshot(): PersistedEqualizerState {

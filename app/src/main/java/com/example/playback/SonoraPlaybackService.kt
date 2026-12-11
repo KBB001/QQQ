@@ -38,6 +38,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -65,7 +68,11 @@ class SonoraPlaybackService : MediaLibraryService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaLibrarySession: MediaLibrarySession? = null
+    private val widgetUpdateMutex = Mutex()
+    @Volatile
     private var lastWidgetSnapshot: WidgetSnapshot? = null
+    @Volatile
+    private var pendingWidgetSnapshot: WidgetSnapshot? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -208,17 +215,25 @@ class SonoraPlaybackService : MediaLibraryService() {
     }
 
     private fun pushWidgetSnapshot(snapshot: WidgetSnapshot) {
-        if (snapshot == lastWidgetSnapshot) return
-        lastWidgetSnapshot = snapshot
+        if (snapshot == lastWidgetSnapshot && pendingWidgetSnapshot == null) return
+        pendingWidgetSnapshot = snapshot
 
         serviceScope.launch(Dispatchers.IO) {
-            SonoraWidget.updateAllWidgets(
-                context = this@SonoraPlaybackService,
-                title = snapshot.title,
-                artist = snapshot.artist,
-                artworkUrl = snapshot.artworkUrl,
-                isPlaying = snapshot.isPlaying
-            )
+            widgetUpdateMutex.withLock {
+                while (true) {
+                    val next = pendingWidgetSnapshot ?: break
+                    pendingWidgetSnapshot = null
+                    if (next == lastWidgetSnapshot) continue
+                    lastWidgetSnapshot = next
+                    SonoraWidget.updateAllWidgets(
+                        context = this@SonoraPlaybackService,
+                        title = next.title,
+                        artist = next.artist,
+                        artworkUrl = next.artworkUrl,
+                        isPlaying = next.isPlaying
+                    )
+                }
+            }
         }
     }
 
@@ -250,8 +265,15 @@ class SonoraPlaybackService : MediaLibraryService() {
     ) : ForwardingPlayer(exoPlayer) {
 
         private fun hasActiveQueue(): Boolean {
-            val state = playbackManager.playbackState.value
-            return state.queue.isNotEmpty() || state.currentTrack != null
+            return playbackManager.hasActiveOrRestoringQueue()
+        }
+
+        private fun shouldDelegatePlayToManager(): Boolean {
+            return exoPlayer.mediaItemCount == 0 ||
+                exoPlayer.playerError != null ||
+                exoPlayer.playbackState == Player.STATE_IDLE ||
+                exoPlayer.playbackState == Player.STATE_ENDED ||
+                !playbackManager.playbackState.value.errorMessage.isNullOrBlank()
         }
 
         override fun getAvailableCommands(): Player.Commands {
@@ -278,7 +300,7 @@ class SonoraPlaybackService : MediaLibraryService() {
         }
 
         override fun play() {
-            if (exoPlayer.mediaItemCount == 0) {
+            if (shouldDelegatePlayToManager()) {
                 serviceScope.launch {
                     playbackManager.awaitReadyAndTogglePlayPause()
                 }
@@ -316,6 +338,7 @@ class SonoraPlaybackService : MediaLibraryService() {
     private inner class SonoraLibraryCallback : MediaLibrarySession.Callback {
 
         private val cachedSearchResults = ConcurrentHashMap<String, List<Track>>()
+        private val cachedBrowsedLists = ConcurrentHashMap<String, List<Track>>()
 
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
@@ -363,6 +386,7 @@ class SonoraPlaybackService : MediaLibraryService() {
                         NODE_HISTORY -> libraryRepository.observeHistory().first()
                         else -> emptyList()
                     }
+                    cachedBrowsedLists[parentId] = tracks
                     val safePageSize = pageSize.coerceAtLeast(1)
                     val fromIndex = (page.coerceAtLeast(0) * safePageSize).coerceAtMost(tracks.size)
                     val toIndex = (fromIndex + safePageSize).coerceAtMost(tracks.size)
@@ -437,22 +461,106 @@ class SonoraPlaybackService : MediaLibraryService() {
             val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             serviceScope.launch(Dispatchers.IO) {
                 runCatching {
-                    val state = playbackManager.playbackState.value
-                    val queue = state.queue.ifEmpty {
+                    val persisted = playbackManager.getPersistedStateSnapshot()
+                    val queue = persisted.queue.ifEmpty {
                         libraryRepository.observeHistory().first().ifEmpty {
                             libraryRepository.observeDownloadedTracks().first()
                         }
                     }
-                    val startIndex = if (state.queue.isNotEmpty() && state.currentIndex in queue.indices) {
-                        state.currentIndex
+                    val startIndex = if (persisted.queue.isNotEmpty() && persisted.currentIndex in queue.indices) {
+                        persisted.currentIndex
                     } else {
                         0
+                    }.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+                    val startPos = if (persisted.queue.isNotEmpty()) persisted.positionMs.coerceAtLeast(0L) else 0L
+
+                    val quality = settingsRepository.settings.first().audioQuality
+                    var activeTrackUpdated: Track? = null
+                    var activeCacheKey: String? = null
+                    val items = queue.mapIndexed { idx, track ->
+                        if (idx == startIndex) {
+                            val resolved = resolveTrackToMediaItem(track, quality)
+                            activeTrackUpdated = resolved.first
+                            activeCacheKey = resolved.third
+                            resolved.second
+                        } else {
+                            track.toMediaItem()
+                        }
                     }
-                    val startPos = if (state.queue.isNotEmpty()) state.positionMs.coerceAtLeast(0L) else 0L
-                    val items = queue.map { it.toMediaItem() }
+                    val syncedQueue = activeTrackUpdated?.let { resolvedActive ->
+                        if (startIndex in queue.indices) {
+                            queue.mapIndexed { idx, track -> if (idx == startIndex) resolvedActive else track }
+                        } else {
+                            queue
+                        }
+                    } ?: queue
+                    if (syncedQueue.isNotEmpty()) {
+                        withContext(Dispatchers.Main.immediate) {
+                            playbackManager.syncExternalPlaybackQueue(
+                                queue = syncedQueue,
+                                activeTrackIndex = startIndex,
+                                positionMs = startPos,
+                                isPlayingNow = true,
+                                activeCacheKey = activeCacheKey
+                            )
+                        }
+                    }
                     future.set(MediaSession.MediaItemsWithStartPosition(items, startIndex, startPos))
                 }.onFailure {
                     future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                }
+            }
+            return future
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val isInternalController = controller.packageName == packageName &&
+                mediaItems.isNotEmpty() &&
+                mediaItems.all { it.localConfiguration?.uri != null }
+
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val quality = settingsRepository.settings.first().audioQuality
+                    val resolvedList = resolveMediaItemsList(mediaItems, quality)
+                    val safeStartIdx = if (resolvedList.isEmpty()) {
+                        0
+                    } else {
+                        startIndex.coerceIn(0, resolvedList.lastIndex)
+                    }
+                    val safeStartPos = startPositionMs.coerceAtLeast(0L)
+                    if (!isInternalController && resolvedList.isNotEmpty()) {
+                        val tracks = resolvedList.map { it.first }
+                        val activeCacheKey = resolvedList.getOrNull(safeStartIdx)?.third
+                        syncExternalSelectionToManager(
+                            selectedTracks = tracks,
+                            selectedIndex = safeStartIdx,
+                            positionMs = safeStartPos,
+                            activeCacheKey = activeCacheKey
+                        )
+                    }
+                    future.set(
+                        MediaSession.MediaItemsWithStartPosition(
+                            resolvedList.map { it.second },
+                            safeStartIdx,
+                            safeStartPos
+                        )
+                    )
+                }.onFailure {
+                    val safeIdx = if (mediaItems.isEmpty()) 0 else startIndex.coerceIn(0, mediaItems.lastIndex)
+                    future.set(
+                        MediaSession.MediaItemsWithStartPosition(
+                            mediaItems,
+                            safeIdx,
+                            startPositionMs.coerceAtLeast(0L)
+                        )
+                    )
                 }
             }
             return future
@@ -464,39 +572,24 @@ class SonoraPlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>
         ): ListenableFuture<List<MediaItem>> {
             val future = SettableFuture.create<List<MediaItem>>()
+            val isInternalController = controller.packageName == packageName &&
+                mediaItems.isNotEmpty() &&
+                mediaItems.all { it.localConfiguration?.uri != null }
+
             serviceScope.launch(Dispatchers.IO) {
                 runCatching {
                     val quality = settingsRepository.settings.first().audioQuality
-                    val resolvedItems = mediaItems.map { item ->
-                        if (item.localConfiguration?.uri != null) {
-                            item
-                        } else {
-                            val track = findKnownTrack(item.mediaId)
-                            val localPath = track?.localFilePath?.takeIf { File(it).exists() }
-                                ?: libraryRepository.getDownloadedFilePath(item.mediaId)?.takeIf { File(it).exists() }
-                            val resolvedUri = when {
-                                localPath != null -> Uri.fromFile(File(localPath))
-                                item.mediaId.isNotBlank() -> youTubeRepository
-                                    .getAudioStreamUrl(item.mediaId, quality)
-                                    .getOrNull()
-                                    ?.let { Uri.parse(it) }
-                                else -> null
-                            }
-                            if (resolvedUri != null) {
-                                item.buildUpon()
-                                    .setUri(resolvedUri)
-                                    .apply {
-                                        if (localPath == null && item.mediaId.isNotBlank()) {
-                                            setCustomCacheKey(item.mediaId)
-                                        }
-                                    }
-                                    .build()
-                            } else {
-                                item
-                            }
-                        }
+                    val resolvedList = resolveMediaItemsList(mediaItems, quality)
+                    if (!isInternalController && resolvedList.isNotEmpty()) {
+                        val tracks = resolvedList.map { it.first }
+                        syncExternalSelectionToManager(
+                            selectedTracks = tracks,
+                            selectedIndex = 0,
+                            positionMs = 0L,
+                            activeCacheKey = resolvedList.first().third
+                        )
                     }
-                    future.set(resolvedItems)
+                    future.set(resolvedList.map { it.second })
                 }.onFailure {
                     future.set(mediaItems)
                 }
@@ -504,11 +597,116 @@ class SonoraPlaybackService : MediaLibraryService() {
             return future
         }
 
+        private suspend fun syncExternalSelectionToManager(
+            selectedTracks: List<Track>,
+            selectedIndex: Int,
+            positionMs: Long,
+            activeCacheKey: String?
+        ) {
+            val primary = selectedTracks.getOrNull(selectedIndex) ?: return
+            val (syncedQueue, syncedIdx) = if (selectedTracks.size == 1) {
+                val contextPool = findContextQueueForTrack(primary.id)
+                if (contextPool != null) {
+                    val matchedIdx = contextPool.indexOfFirst { it.id == primary.id }.coerceAtLeast(0)
+                    contextPool.mapIndexed { idx, t -> if (idx == matchedIdx) primary else t } to matchedIdx
+                } else {
+                    selectedTracks to 0
+                }
+            } else {
+                selectedTracks to selectedIndex
+            }
+            withContext(Dispatchers.Main.immediate) {
+                playbackManager.syncExternalPlaybackQueue(
+                    queue = syncedQueue,
+                    activeTrackIndex = syncedIdx,
+                    positionMs = positionMs,
+                    isPlayingNow = true,
+                    activeCacheKey = activeCacheKey
+                )
+            }
+        }
+
+        private fun findContextQueueForTrack(mediaId: String): List<Track>? {
+            cachedSearchResults.values.firstOrNull { list -> list.any { it.id == mediaId } }?.let { return it }
+            listOf(NODE_DOWNLOADS, NODE_FAVORITES, NODE_HISTORY).forEach { node ->
+                cachedBrowsedLists[node]?.takeIf { list -> list.any { it.id == mediaId } }?.let { return it }
+            }
+            return null
+        }
+
+        private suspend fun resolveMediaItemsList(
+            mediaItems: List<MediaItem>,
+            quality: com.example.domain.model.AudioQuality
+        ): List<Triple<Track, MediaItem, String?>> {
+            return mediaItems.map { item ->
+                val knownTrack = findKnownTrack(item.mediaId) ?: Track(
+                    id = item.mediaId,
+                    title = item.mediaMetadata.title?.toString().orEmpty().ifBlank { "Без названия" },
+                    artist = item.mediaMetadata.artist?.toString().orEmpty().ifBlank { "Неизвестный исполнитель" },
+                    durationSeconds = 0L,
+                    thumbnailUrl = item.mediaMetadata.artworkUri?.toString().orEmpty()
+                )
+                if (item.localConfiguration?.uri != null) {
+                    val uriStr = item.localConfiguration?.uri.toString()
+                    val updatedTrack = if (uriStr.startsWith("file:", ignoreCase = true)) {
+                        knownTrack.copy(localFilePath = Uri.parse(uriStr).path)
+                    } else {
+                        knownTrack.copy(streamUrl = uriStr)
+                    }
+                    Triple(updatedTrack, item, item.localConfiguration?.customCacheKey)
+                } else {
+                    resolveTrackToMediaItem(knownTrack, quality, baseItem = item)
+                }
+            }
+        }
+
+        private suspend fun resolveTrackToMediaItem(
+            track: Track,
+            quality: com.example.domain.model.AudioQuality,
+            baseItem: MediaItem? = null
+        ): Triple<Track, MediaItem, String?> {
+            val localPath = track.localFilePath?.takeIf { File(it).exists() }
+                ?: libraryRepository.getDownloadedFilePath(track.id)?.takeIf { File(it).exists() }
+            if (localPath != null) {
+                val localUri = Uri.fromFile(File(localPath))
+                val builder = (baseItem ?: track.toMediaItem()).buildUpon().setUri(localUri)
+                return Triple(track.copy(localFilePath = localPath), builder.build(), null)
+            }
+
+            val candidate = if (track.id.isNotBlank()) {
+                youTubeRepository.getAudioStreamCandidates(track.id, quality)
+                    .getOrNull()
+                    ?.firstOrNull { it.url.startsWith("https://", ignoreCase = true) }
+            } else {
+                null
+            }
+
+            if (candidate != null) {
+                val resolvedUri = Uri.parse(candidate.url)
+                val cacheKey = AudioCacheProvider.buildCacheKey(
+                    trackId = track.id,
+                    audioQuality = quality,
+                    mimeType = candidate.mimeType,
+                    streamUrl = candidate.url
+                )
+                val rebuilt = (baseItem ?: track.toMediaItem()).buildUpon()
+                    .setUri(resolvedUri)
+                    .apply { if (cacheKey.isNotBlank()) setCustomCacheKey(cacheKey) }
+                    .build()
+                return Triple(track.copy(streamUrl = candidate.url), rebuilt, cacheKey)
+            }
+
+            return Triple(track, baseItem ?: track.toMediaItem(), null)
+        }
+
         private suspend fun findKnownTrack(mediaId: String): Track? {
             if (mediaId.isBlank()) return null
             val queueMatch = playbackManager.playbackState.value.queue.firstOrNull { it.id == mediaId }
             if (queueMatch != null) return queueMatch
             cachedSearchResults.values.forEach { list ->
+                list.firstOrNull { it.id == mediaId }?.let { return it }
+            }
+            cachedBrowsedLists.values.forEach { list ->
                 list.firstOrNull { it.id == mediaId }?.let { return it }
             }
             val downloads = libraryRepository.observeDownloadedTracks().first()

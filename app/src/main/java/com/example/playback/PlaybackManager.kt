@@ -10,12 +10,14 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.core.common.FriendlyErrorMapper
 import com.example.core.common.NetworkMonitor
 import com.example.core.security.SecurityStatusTracker
 import com.example.data.repository.PlaybackPersistenceStore
+import com.example.domain.model.AudioQuality
 import com.example.domain.model.ImplicitSignalType
 import com.example.domain.model.PersistedPlaybackState
 import com.example.domain.model.PlaybackAudioSource
@@ -46,6 +48,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
@@ -107,6 +110,10 @@ class PlaybackManager @Inject constructor(
     private var activeTrackIdForCandidates: String? = null
     private var activeStreamCandidates: List<StreamCandidate> = emptyList()
     private var activeCandidateIndex: Int = 0
+    @Volatile
+    private var activeAudioQuality: AudioQuality = AudioQuality.HIGH
+    private val trackCacheMetadata = ConcurrentHashMap<String, Pair<AudioQuality, String>>()
+    private var currentActiveCacheKey: String? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -184,7 +191,25 @@ class PlaybackManager @Inject constructor(
                     recordedCompletionTrackId = null
                     replaySignalRecordedForCurrentTrack = false
                     retriedExpiredStreamTrackId = null
+                    activeTrackIdForCandidates = nextTrack.id
+                    activeStreamCandidates = emptyList()
+                    activeCandidateIndex = 0
+                    if (state.shuffleEnabled) {
+                        shuffleBag.onManualJump(
+                            fromIndex = state.currentIndex,
+                            toIndex = nextIndex,
+                            queueSize = state.queue.size
+                        )
+                    }
                     smartRecommendationEngine?.markHeardInSession(nextTrack.id)
+
+                    val isOffline = !nextTrack.localFilePath.isNullOrBlank() && File(nextTrack.localFilePath).exists()
+                    val resolvedCacheKey = if (!isOffline) resolveTrackCacheKey(nextTrack) else null
+                    currentActiveCacheKey = resolvedCacheKey
+                    val nextAudioSource = when {
+                        isOffline -> PlaybackAudioSource.OFFLINE
+                        else -> resolveRemoteAudioSource(nextTrack.id, resolvedCacheKey)
+                    }
 
                     val dur = mediaController?.duration?.takeIf { it > 0L }
                         ?: (nextTrack.durationSeconds * 1000L)
@@ -196,6 +221,7 @@ class PlaybackManager @Inject constructor(
                             isLoadingStream = false,
                             positionMs = 0L,
                             durationMs = dur,
+                            audioSource = nextAudioSource,
                             errorMessage = null
                         )
                     }
@@ -231,13 +257,31 @@ class PlaybackManager @Inject constructor(
                 state.currentIndex in state.queue.indices
             ) {
                 val resumePos = (mediaController?.currentPosition ?: state.positionMs).coerceAtLeast(0L)
+                val expiredOrForbidden = isExpiredOrAccessError(error)
+                val parserOrCorrupt = isCorruptMediaOrParserError(error)
+                val failedCacheKey = currentActiveCacheKey
 
-                // 1. Instant failover across pre-resolved alternative candidates for the SAME track
-                if (activeTrackIdForCandidates == track.id &&
-                    activeCandidateIndex + 1 < activeStreamCandidates.size
-                ) {
-                    activeCandidateIndex++
-                    val nextCandidate = activeStreamCandidates[activeCandidateIndex]
+                // 1. Failover across pre-resolved alternative candidates for the SAME track
+                val nextCandidateIdx = if (activeTrackIdForCandidates == track.id) {
+                    findNextFailoverCandidateIndex(
+                        candidates = activeStreamCandidates,
+                        currentIndex = activeCandidateIndex,
+                        skipSameClientOnExpired = expiredOrForbidden
+                    )
+                } else {
+                    null
+                }
+                if (nextCandidateIdx != null) {
+                    activeCandidateIndex = nextCandidateIdx
+                    val nextCandidate = activeStreamCandidates[nextCandidateIdx]
+                    val quality = activeAudioQuality
+                    trackCacheMetadata[track.id] = quality to nextCandidate.mimeType
+                    val nextCacheKey = AudioCacheProvider.buildCacheKey(
+                        trackId = track.id,
+                        audioQuality = quality,
+                        mimeType = nextCandidate.mimeType,
+                        streamUrl = nextCandidate.url
+                    )
                     val updatedTrack = track.copy(streamUrl = nextCandidate.url)
                     val updatedQueue = state.queue.mapIndexed { idx, item ->
                         if (idx == state.currentIndex || item.id == track.id) updatedTrack else item
@@ -254,12 +298,18 @@ class PlaybackManager @Inject constructor(
                     }
                     resolveJob?.cancel()
                     resolveJob = scope.launch {
+                        purgeFailedCacheBeforeRetry(
+                            trackId = track.id,
+                            failedCacheKey = failedCacheKey,
+                            purgeAllForTrack = parserOrCorrupt
+                        )
                         playResolvedMedia(
                             track = updatedTrack,
                             index = state.currentIndex,
                             mediaUri = Uri.parse(nextCandidate.url),
                             startPosMs = resumePos,
-                            audioSource = resolveRemoteAudioSource(updatedTrack.id)
+                            audioSource = resolveRemoteAudioSource(updatedTrack.id, nextCacheKey),
+                            cacheKey = nextCacheKey
                         )
                     }
                     return
@@ -281,7 +331,13 @@ class PlaybackManager @Inject constructor(
                             errorMessage = null
                         )
                     }
-                    loadAndPlayAtIndex(state.currentIndex, resumePos, forceRefreshStream = true)
+                    loadAndPlayAtIndex(
+                        index = state.currentIndex,
+                        startPositionMs = resumePos,
+                        forceRefreshStream = true,
+                        failedCacheKeyToPurge = failedCacheKey,
+                        purgeAllTrackCaches = parserOrCorrupt || expiredOrForbidden
+                    )
                     return
                 }
             }
@@ -308,6 +364,7 @@ class PlaybackManager @Inject constructor(
         observeNetworkRecovery()
         observeNetworkMetering()
         observeGaplessSetting()
+        observeAudioQualitySetting()
     }
 
     private fun restorePersistedStateOnInit() {
@@ -412,6 +469,40 @@ class PlaybackManager @Inject constructor(
                     syncUpcomingMediaItemsToController()
                     if (enabled && _playbackState.value.currentTrack != null) {
                         schedulePrefetchWindow()
+                    }
+                }
+        }
+    }
+
+    private fun observeAudioQualitySetting() {
+        scope.launch {
+            settingsRepository.settings
+                .map { it.audioQuality }
+                .distinctUntilChanged()
+                .collect { quality ->
+                    val previous = activeAudioQuality
+                    activeAudioQuality = quality
+                    if (previous != quality) {
+                        val currentId = _playbackState.value.currentTrack?.id
+                        trackCacheMetadata.keys.toList().forEach { trackId ->
+                            if (trackId != currentId) {
+                                trackCacheMetadata.remove(trackId)
+                            }
+                        }
+                        _playbackState.update { state ->
+                            val updatedQueue = state.queue.mapIndexed { idx, item ->
+                                if (idx != state.currentIndex && item.streamUrl != null) {
+                                    item.copy(streamUrl = null)
+                                } else {
+                                    item
+                                }
+                            }
+                            state.copy(queue = updatedQueue)
+                        }
+                        syncUpcomingMediaItemsToController()
+                        if (_playbackState.value.currentTrack != null && networkMonitor.isOnline.value) {
+                            schedulePrefetchWindow()
+                        }
                     }
                 }
         }
@@ -718,20 +809,49 @@ class PlaybackManager @Inject constructor(
         }
     }
 
-    private fun resolveRemoteAudioSource(trackId: String): PlaybackAudioSource =
-        if (audioCacheProvider?.hasCachedAudio(trackId) == true) {
-            PlaybackAudioSource.CACHE
+    private fun resolveRemoteAudioSource(trackId: String, cacheKey: String? = null): PlaybackAudioSource {
+        val hit = if (!cacheKey.isNullOrBlank()) {
+            audioCacheProvider?.hasCachedAudioForKey(cacheKey) == true
         } else {
-            PlaybackAudioSource.STREAM
+            audioCacheProvider?.hasCachedAudio(trackId) == true
         }
+        return if (hit) PlaybackAudioSource.CACHE else PlaybackAudioSource.STREAM
+    }
+
+    private fun resolveTrackCacheKey(track: Track, explicitMimeType: String = ""): String {
+        val meta = trackCacheMetadata[track.id]
+        val quality = meta?.first ?: activeAudioQuality
+        val mimeType = explicitMimeType.ifBlank { meta?.second.orEmpty() }
+        return AudioCacheProvider.buildCacheKey(
+            trackId = track.id,
+            audioQuality = quality,
+            mimeType = mimeType,
+            streamUrl = track.streamUrl.orEmpty()
+        )
+    }
+
+    private suspend fun purgeFailedCacheBeforeRetry(
+        trackId: String,
+        failedCacheKey: String?,
+        purgeAllForTrack: Boolean
+    ) {
+        val cache = audioCacheProvider ?: return
+        if (purgeAllForTrack) {
+            cache.removeTrackCaches(trackId)
+        } else if (!failedCacheKey.isNullOrBlank()) {
+            cache.removeCacheKey(failedCacheKey)
+        }
+    }
 
     private suspend fun playResolvedMedia(
         track: Track,
         index: Int,
         mediaUri: Uri,
         startPosMs: Long,
-        audioSource: PlaybackAudioSource
+        audioSource: PlaybackAudioSource,
+        cacheKey: String? = null
     ) {
+        currentActiveCacheKey = cacheKey
         val updatedQueue = _playbackState.value.queue.toMutableList()
         if (index in updatedQueue.indices && updatedQueue[index].id == track.id) {
             updatedQueue[index] = track
@@ -740,12 +860,11 @@ class PlaybackManager @Inject constructor(
             it.copy(
                 currentTrack = track,
                 queue = updatedQueue,
-                isLoadingStream = false,
                 audioSource = audioSource
             )
         }
 
-        val mediaItem = buildMediaItem(track, mediaUri)
+        val mediaItem = buildMediaItem(track, mediaUri, cacheKey)
         val controller = mediaController
         if (controller != null) {
             pendingMediaItem = null
@@ -759,12 +878,14 @@ class PlaybackManager @Inject constructor(
             }
             controller.prepare()
             controller.play()
+            _playbackState.update { it.copy(isLoadingStream = false) }
             fadeInEnvelope()
             syncUpcomingMediaItemsToController()
             schedulePrefetchWindow()
         } else {
             pendingMediaItem = mediaItem to startPosMs
             pendingRestorePositionMs = startPosMs
+            _playbackState.update { it.copy(isLoadingStream = false) }
             connectController()
         }
     }
@@ -772,7 +893,9 @@ class PlaybackManager @Inject constructor(
     private fun loadAndPlayAtIndex(
         index: Int,
         startPositionMs: Long = 0L,
-        forceRefreshStream: Boolean = false
+        forceRefreshStream: Boolean = false,
+        failedCacheKeyToPurge: String? = null,
+        purgeAllTrackCaches: Boolean = false
     ) {
         autoplayJob?.cancel()
         prefetchJob?.cancel()
@@ -794,6 +917,14 @@ class PlaybackManager @Inject constructor(
 
         resolveJob?.cancel()
         resolveJob = scope.launch {
+            if (purgeAllTrackCaches || !failedCacheKeyToPurge.isNullOrBlank()) {
+                purgeFailedCacheBeforeRetry(
+                    trackId = track.id,
+                    failedCacheKey = failedCacheKeyToPurge,
+                    purgeAllForTrack = purgeAllTrackCaches
+                )
+            }
+
             val initialDur = track.durationSeconds * 1000L
             val clampedStartPos = startPositionMs.coerceAtLeast(0L)
             _playbackProgress.value = PlaybackProgress(positionMs = clampedStartPos, durationMs = initialDur)
@@ -821,6 +952,10 @@ class PlaybackManager @Inject constructor(
                 }
                 ?.takeIf(::isAllowedRemoteStreamUrl)
 
+            val quality = settingsRepository.settings.first().audioQuality
+            activeAudioQuality = quality
+            var resolvedCacheKey: String? = null
+
             val playableResult: Result<Pair<Uri, PlaybackAudioSource>> = if (!offlinePath.isNullOrBlank()) {
                 Result.success(Uri.fromFile(File(offlinePath)) to PlaybackAudioSource.OFFLINE)
             } else if (!forceRefreshStream && cachedRemoteUrl != null) {
@@ -828,9 +963,10 @@ class PlaybackManager @Inject constructor(
                     activeStreamCandidates = listOf(StreamCandidate(url = cachedRemoteUrl, source = "cached"))
                     activeCandidateIndex = 0
                 }
-                Result.success(Uri.parse(cachedRemoteUrl) to resolveRemoteAudioSource(track.id))
+                val cacheKey = resolveTrackCacheKey(track)
+                resolvedCacheKey = cacheKey
+                Result.success(Uri.parse(cachedRemoteUrl) to resolveRemoteAudioSource(track.id, cacheKey))
             } else {
-                val quality = settingsRepository.settings.first().audioQuality
                 youTubeRepository.getAudioStreamCandidates(
                     videoId = track.id,
                     audioQuality = quality,
@@ -843,10 +979,19 @@ class PlaybackManager @Inject constructor(
                             allowed
                         }
                         if (safeCandidates.isNotEmpty()) {
+                            val primary = safeCandidates.first()
                             activeTrackIdForCandidates = track.id
                             activeStreamCandidates = safeCandidates
                             activeCandidateIndex = 0
-                            Result.success(Uri.parse(safeCandidates.first().url) to resolveRemoteAudioSource(track.id))
+                            trackCacheMetadata[track.id] = quality to primary.mimeType
+                            val cacheKey = AudioCacheProvider.buildCacheKey(
+                                trackId = track.id,
+                                audioQuality = quality,
+                                mimeType = primary.mimeType,
+                                streamUrl = primary.url
+                            )
+                            resolvedCacheKey = cacheKey
+                            Result.success(Uri.parse(primary.url) to resolveRemoteAudioSource(track.id, cacheKey))
                         } else {
                             Result.failure(
                                 javax.net.ssl.SSLPeerUnverifiedException(
@@ -870,7 +1015,8 @@ class PlaybackManager @Inject constructor(
                         index = index,
                         mediaUri = mediaUri,
                         startPosMs = clampedStartPos,
-                        audioSource = audioSource
+                        audioSource = audioSource,
+                        cacheKey = resolvedCacheKey
                     )
                     ensureInfiniteQueueAhead()
                     scope.launch {
@@ -924,6 +1070,13 @@ class PlaybackManager @Inject constructor(
             )
         }
         loadAndPlayAtIndex(idx, resumePos, forceRefreshStream = true)
+    }
+
+    fun hasActiveOrRestoringQueue(): Boolean {
+        val state = _playbackState.value
+        return initialRestoreJob?.isActive == true ||
+            state.queue.isNotEmpty() ||
+            state.currentTrack != null
     }
 
     suspend fun awaitReadyAndTogglePlayPause() {
@@ -1372,22 +1525,32 @@ class PlaybackManager @Inject constructor(
 
                 if (!networkMonitor.isOnline.value) continue
 
-                val streamUrl = track.streamUrl?.takeIf { isAllowedRemoteStreamUrl(it) }
-                    ?: youTubeRepository.getAudioStreamUrl(
+                val resolvedCandidate = if (track.streamUrl != null && isAllowedRemoteStreamUrl(track.streamUrl)) {
+                    val mime = trackCacheMetadata[track.id]?.second.orEmpty()
+                    StreamCandidate(url = track.streamUrl, mimeType = mime)
+                } else {
+                    youTubeRepository.getAudioStreamCandidates(
                         videoId = track.id,
                         audioQuality = quality,
                         forceRefresh = false
-                    ).getOrNull()?.takeIf { candidate ->
-                        val allowed = isAllowedRemoteStreamUrl(candidate)
-                        if (!allowed) securityStatusTracker?.recordBlockedInsecureConnection(candidate)
+                    ).getOrNull()?.firstOrNull { candidate ->
+                        val allowed = isAllowedRemoteStreamUrl(candidate.url)
+                        if (!allowed) securityStatusTracker?.recordBlockedInsecureConnection(candidate.url)
                         allowed
                     }
-                    ?: continue
+                } ?: continue
 
+                trackCacheMetadata[track.id] = quality to resolvedCandidate.mimeType
+                val streamUrl = resolvedCandidate.url
                 if (track.streamUrl != streamUrl) {
                     updateQueuedTrack(track.copy(streamUrl = streamUrl))
                 }
-                audioCacheProvider?.prefetchTrackSegment(track.id, streamUrl)
+                audioCacheProvider?.prefetchTrackSegment(
+                    trackId = track.id,
+                    streamUrl = streamUrl,
+                    audioQuality = quality,
+                    mimeType = resolvedCandidate.mimeType
+                )
                 syncUpcomingMediaItemsToController()
             }
         }
@@ -1437,7 +1600,8 @@ class PlaybackManager @Inject constructor(
                     ?.takeIf { isAllowedRemoteStreamUrl(it) }
                     ?.let { Uri.parse(it) }
                 val resolvedUri = localUri ?: remoteUri ?: break
-                add(buildMediaItem(upcomingTrack, resolvedUri))
+                val cacheKey = if (localUri == null) resolveTrackCacheKey(upcomingTrack) else null
+                add(buildMediaItem(upcomingTrack, resolvedUri, cacheKey))
             }
         }
 
@@ -1447,7 +1611,8 @@ class PlaybackManager @Inject constructor(
                 val existingItem = controller.getMediaItemAt(curPlayerIdx + 1 + i)
                 val targetItem = desiredItems[i]
                 existingItem.mediaId == targetItem.mediaId &&
-                    existingItem.localConfiguration?.uri == targetItem.localConfiguration?.uri
+                    existingItem.localConfiguration?.uri == targetItem.localConfiguration?.uri &&
+                    existingItem.localConfiguration?.customCacheKey == targetItem.localConfiguration?.customCacheKey
             }
         if (alreadyMatches) return
 
@@ -1487,7 +1652,11 @@ class PlaybackManager @Inject constructor(
         return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
     }
 
-    private fun buildMediaItem(track: Track, mediaUri: Uri): MediaItem {
+    private fun buildMediaItem(
+        track: Track,
+        mediaUri: Uri,
+        cacheKey: String? = null
+    ): MediaItem {
         val artworkUri = track.thumbnailUrl
             .takeIf { it.isNotBlank() && isAllowedRemoteStreamUrl(it) }
             ?.let { Uri.parse(it) }
@@ -1498,7 +1667,11 @@ class PlaybackManager @Inject constructor(
             .build()
         return MediaItem.Builder()
             .setMediaId(track.id)
-            .setCustomCacheKey(track.id)
+            .apply {
+                if (!cacheKey.isNullOrBlank()) {
+                    setCustomCacheKey(cacheKey)
+                }
+            }
             .setUri(mediaUri)
             .setMediaMetadata(mediaMetadata)
             .build()
@@ -1586,7 +1759,71 @@ class PlaybackManager @Inject constructor(
         playbackPersistenceStore?.savePlaybackState(buildPersistedSnapshot())
     }
 
-    private companion object {
+    /**
+     * Synchronizes in-app player state, queue, MiniPlayer, history, and widget snapshot when
+     * playback is initiated externally (Android Auto, Assistant, or MediaLibrary resumption)
+     * without interrupting the service's own active ExoPlayer item.
+     */
+    fun syncExternalPlaybackQueue(
+        queue: List<Track>,
+        activeTrackIndex: Int,
+        positionMs: Long = 0L,
+        isPlayingNow: Boolean = true,
+        activeCacheKey: String? = null
+    ) {
+        if (queue.isEmpty() || activeTrackIndex !in queue.indices) return
+        val activeTrack = queue[activeTrackIndex]
+        hasUserPlaybackStarted = true
+        pendingRestorePositionMs = 0L
+        retriedExpiredStreamTrackId = null
+        activeTrackIdForCandidates = activeTrack.id
+        activeStreamCandidates = activeTrack.streamUrl
+            ?.takeIf { isAllowedRemoteStreamUrl(it) }
+            ?.let { listOf(StreamCandidate(url = it, source = "external")) }
+            ?: emptyList()
+        activeCandidateIndex = 0
+        recordedCompletionTrackId = null
+        replaySignalRecordedForCurrentTrack = false
+        smartRecommendationEngine?.markHeardInSession(activeTrack.id)
+        shuffleBag.reset(queue.size, activeTrackIndex)
+
+        val isOffline = !activeTrack.localFilePath.isNullOrBlank() && File(activeTrack.localFilePath).exists()
+        val effectiveCacheKey = if (!isOffline) {
+            activeCacheKey?.takeIf { it.isNotBlank() } ?: resolveTrackCacheKey(activeTrack)
+        } else {
+            null
+        }
+        currentActiveCacheKey = effectiveCacheKey
+        val audioSource = if (isOffline) {
+            PlaybackAudioSource.OFFLINE
+        } else {
+            resolveRemoteAudioSource(activeTrack.id, effectiveCacheKey)
+        }
+
+        val durationMs = (activeTrack.durationSeconds * 1000L).coerceAtLeast(0L)
+        val clampedPos = positionMs.coerceAtLeast(0L)
+        _playbackProgress.value = PlaybackProgress(positionMs = clampedPos, durationMs = durationMs)
+        _playbackState.update {
+            it.copy(
+                currentTrack = activeTrack,
+                queue = queue,
+                currentIndex = activeTrackIndex,
+                isPlaying = isPlayingNow,
+                isBuffering = false,
+                isLoadingStream = false,
+                positionMs = clampedPos,
+                durationMs = durationMs,
+                audioSource = audioSource,
+                errorMessage = null
+            )
+        }
+        scope.launch { libraryRepository.recordPlayback(activeTrack) }
+        schedulePersistPlaybackState()
+        schedulePrefetchWindow()
+        ensureInfiniteQueueAhead()
+    }
+
+    companion object {
         const val PREFETCH_COUNT_WIFI = 3
         const val PREFETCH_COUNT_METERED = 1
         const val INFINITE_QUEUE_TRIGGER_REMAINING = 2
@@ -1601,5 +1838,57 @@ class PlaybackManager @Inject constructor(
         const val TRACK_FADE_IN_MS = 240L
         const val VOLUME_RAMP_STEP_MS = 25L
         const val SLEEP_FADE_DURATION_MS = 8_000L
+
+        @OptIn(UnstableApi::class)
+        internal fun isExpiredOrAccessError(error: Throwable?): Boolean {
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < 8) {
+                if (current is HttpDataSource.InvalidResponseCodeException &&
+                    current.responseCode in setOf(403, 404, 410)
+                ) {
+                    return true
+                }
+                val msg = current.message.orEmpty()
+                if (msg.contains("403") ||
+                    msg.contains("410") ||
+                    msg.contains("forbidden", ignoreCase = true) ||
+                    msg.contains("response code: 403", ignoreCase = true)
+                ) {
+                    return true
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
+
+        internal fun isCorruptMediaOrParserError(error: PlaybackException): Boolean {
+            return error.errorCode in setOf(
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+            )
+        }
+
+        internal fun findNextFailoverCandidateIndex(
+            candidates: List<StreamCandidate>,
+            currentIndex: Int,
+            skipSameClientOnExpired: Boolean
+        ): Int? {
+            if (currentIndex !in candidates.indices) return null
+            val current = candidates[currentIndex]
+            if (current.source == "cached") return null
+            for (idx in (currentIndex + 1) until candidates.size) {
+                val candidate = candidates[idx]
+                if (!skipSameClientOnExpired || candidate.source != current.source) {
+                    return idx
+                }
+            }
+            return null
+        }
     }
 }

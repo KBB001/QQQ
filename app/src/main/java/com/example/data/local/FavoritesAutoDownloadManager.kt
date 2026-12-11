@@ -47,6 +47,7 @@ class FavoritesAutoDownloadManager @Inject constructor(
             ) { settings, isOnline, isMetered, favorites, downloadedIds ->
                 AutoDownloadSnapshot(
                     enabled = settings.autoDownloadFavoritesWifi,
+                    isOnline = isOnline,
                     canDownloadNow = settings.autoDownloadFavoritesWifi && isOnline && !isMetered,
                     pendingTracks = if (settings.autoDownloadFavoritesWifi && isOnline && !isMetered) {
                         favorites.filter { it.id !in downloadedIds }
@@ -58,7 +59,7 @@ class FavoritesAutoDownloadManager @Inject constructor(
                 if (!snapshot.canDownloadNow) {
                     downloadJob?.cancel()
                     downloadJob = null
-                    if (!snapshot.enabled) {
+                    if (!snapshot.enabled || !snapshot.isOnline) {
                         failedThisCycleIds.clear()
                     }
                     return@collect
@@ -84,12 +85,16 @@ class FavoritesAutoDownloadManager @Inject constructor(
 
                         try {
                             trackDownloadManager.downloadTrack(track).onFailure {
-                                failedThisCycleIds.add(track.id)
+                                if (networkMonitor.isOnline.value && !networkMonitor.isMetered.value) {
+                                    failedThisCycleIds.add(track.id)
+                                }
                             }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Exception) {
-                            failedThisCycleIds.add(track.id)
+                            if (networkMonitor.isOnline.value && !networkMonitor.isMetered.value) {
+                                failedThisCycleIds.add(track.id)
+                            }
                         }
                     }
                 }
@@ -103,6 +108,7 @@ class FavoritesAutoDownloadManager @Inject constructor(
 
     private data class AutoDownloadSnapshot(
         val enabled: Boolean,
+        val isOnline: Boolean,
         val canDownloadNow: Boolean,
         val pendingTracks: List<com.example.domain.model.Track>
     )

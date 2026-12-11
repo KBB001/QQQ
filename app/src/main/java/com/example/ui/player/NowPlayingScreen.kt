@@ -176,6 +176,7 @@ fun NowPlayingScreen(
 
     fun showNotice(message: String) {
         scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -235,6 +236,7 @@ fun NowPlayingScreen(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             LyricsSheetContent(
+                trackKey = track?.id,
                 lyricsState = uiState.lyricsState,
                 defaultArtist = defaultArtist,
                 defaultTitle = defaultTitle,

@@ -172,6 +172,12 @@ fun SonoraNavHost(
         }
     }
 
+    LaunchedEffect(isNowPlayingScreen) {
+        if (isNowPlayingScreen) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+        }
+    }
+
     LaunchedEffect(startupUpdateTag) {
         val tag = startupUpdateTag
         if (!tag.isNullOrBlank()) {
@@ -188,6 +194,7 @@ fun SonoraNavHost(
 
     fun showMessage(message: String) {
         coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
         }
     }

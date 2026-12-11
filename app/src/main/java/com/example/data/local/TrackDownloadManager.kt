@@ -28,6 +28,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -41,6 +42,7 @@ class TrackDownloadManager @Inject constructor(
 ) {
     private data class QueuedRequest(
         val track: Track,
+        val attemptId: Long,
         val deferred: CompletableDeferred<Result<Unit>>
     )
 
@@ -48,7 +50,13 @@ class TrackDownloadManager @Inject constructor(
     private val requestQueue = Channel<QueuedRequest>(Channel.UNLIMITED)
     private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingWaiters = ConcurrentHashMap<String, CompletableDeferred<Result<Unit>>>()
+    private val activeAttemptIds = ConcurrentHashMap<String, Long>()
+    private val attemptSequence = AtomicLong(0L)
+    private val queueStateLock = Any()
+
+    @Volatile
     private var activeTrackId: String? = null
+    @Volatile
     private var activeDownloadJob: Job? = null
 
     private val _downloadingIds = MutableStateFlow<Set<String>>(emptySet())
@@ -65,28 +73,52 @@ class TrackDownloadManager @Inject constructor(
 
     init {
         scope.launch {
+            cleanupOrphanedTempFiles()
             for (req in requestQueue) {
                 val track = req.track
-                if (cancelledIds.remove(track.id)) {
-                    cleanupQueuedState(track.id)
+                val isCancelledOrSuperseded = synchronized(queueStateLock) {
+                    val activeToken = activeAttemptIds[track.id]
+                    val cancelled = track.id in cancelledIds
+                    if (cancelled || activeToken != req.attemptId) {
+                        if (activeToken == req.attemptId) {
+                            activeAttemptIds.remove(track.id, req.attemptId)
+                            cancelledIds.remove(track.id)
+                            pendingWaiters.remove(track.id, req.deferred)
+                            cleanupQueuedState(track.id)
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (isCancelledOrSuperseded) {
                     req.deferred.complete(Result.failure(CancellationException("Загрузка отменена")))
                     updateBatchFlag()
                     continue
                 }
+
                 val job = scope.launch {
-                    val result = executeDownload(track)
+                    val result = executeDownload(track, req.attemptId)
                     req.deferred.complete(result)
                 }
                 activeTrackId = track.id
                 activeDownloadJob = job
                 job.join()
-                if (activeTrackId == track.id) {
+                if (activeTrackId == track.id && activeDownloadJob === job) {
                     activeTrackId = null
                     activeDownloadJob = null
                 }
-                pendingWaiters.remove(track.id)
+                pendingWaiters.remove(track.id, req.deferred)
                 updateBatchFlag()
             }
+        }
+    }
+
+    private fun cleanupOrphanedTempFiles() {
+        runCatching {
+            offlineDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".tmp") }
+                ?.forEach { it.delete() }
         }
     }
 
@@ -102,46 +134,93 @@ class TrackDownloadManager @Inject constructor(
     fun enqueueBatch(tracks: List<Track>): Int {
         var added = 0
         tracks.distinctBy { it.id }.forEach { track ->
-            if (!_downloadingIds.value.contains(track.id)) {
-                enqueueInternal(track)
-                added++
-            }
+            val createdNew = enqueueIfAbsent(track, startService = false)
+            if (createdNew) added++
         }
-        updateBatchFlag()
+        if (added > 0) {
+            updateBatchFlag()
+            startForegroundServiceSafe()
+        }
         return added
     }
 
     fun cancelDownload(trackId: String) {
         if (trackId.isBlank()) return
-        cancelledIds.add(trackId)
+        val waiterToCancel = synchronized(queueStateLock) {
+            cancelledIds.add(trackId)
+            activeAttemptIds.remove(trackId)
+            cleanupQueuedState(trackId)
+            pendingWaiters.remove(trackId)
+        }
         if (activeTrackId == trackId) {
             activeDownloadJob?.cancel(CancellationException("Загрузка отменена пользователем"))
         }
-        pendingWaiters.remove(trackId)?.complete(
+        waiterToCancel?.complete(
             Result.failure(CancellationException("Загрузка отменена"))
         )
-        cleanupQueuedState(trackId)
         updateBatchFlag()
     }
 
     fun cancelAllDownloads() {
-        val ids = _downloadingIds.value.toList()
-        ids.forEach { cancelledIds.add(it) }
+        val waitersToCancel = synchronized(queueStateLock) {
+            val ids = (_downloadingIds.value + pendingWaiters.keys + activeAttemptIds.keys).distinct()
+            ids.forEach { id ->
+                cancelledIds.add(id)
+                activeAttemptIds.remove(id)
+                cleanupQueuedState(id)
+            }
+            val removed = pendingWaiters.values.toList()
+            pendingWaiters.clear()
+            removed
+        }
         activeDownloadJob?.cancel(CancellationException("Все загрузки отменены"))
-        ids.forEach { id ->
-            pendingWaiters.remove(id)?.complete(
-                Result.failure(CancellationException("Загрузка отменена"))
-            )
-            cleanupQueuedState(id)
+        waitersToCancel.forEach { waiter ->
+            waiter.complete(Result.failure(CancellationException("Загрузка отменена")))
         }
         updateBatchFlag()
     }
 
-    private fun enqueueInternal(track: Track): CompletableDeferred<Result<Unit>> {
-        pendingWaiters[track.id]?.let { existing ->
-            if (!existing.isCompleted) return existing
+    private fun enqueueIfAbsent(track: Track, startService: Boolean): Boolean {
+        val added = synchronized(queueStateLock) {
+            val existing = pendingWaiters[track.id]
+            if (existing != null && !existing.isCompleted) {
+                false
+            } else {
+                enqueueLocked(track).let { req ->
+                    requestQueue.trySend(req)
+                }
+                true
+            }
         }
+        if (added && startService) {
+            updateBatchFlag()
+            startForegroundServiceSafe()
+        }
+        return added
+    }
+
+    private fun enqueueInternal(track: Track): CompletableDeferred<Result<Unit>> {
+        val (deferred, isNew) = synchronized(queueStateLock) {
+            val existing = pendingWaiters[track.id]
+            if (existing != null && !existing.isCompleted) {
+                existing to false
+            } else {
+                val req = enqueueLocked(track)
+                requestQueue.trySend(req)
+                req.deferred to true
+            }
+        }
+        if (isNew) {
+            updateBatchFlag()
+            startForegroundServiceSafe()
+        }
+        return deferred
+    }
+
+    private fun enqueueLocked(track: Track): QueuedRequest {
         cancelledIds.remove(track.id)
+        val attemptId = attemptSequence.incrementAndGet()
+        activeAttemptIds[track.id] = attemptId
         val deferred = CompletableDeferred<Result<Unit>>()
         pendingWaiters[track.id] = deferred
 
@@ -149,10 +228,7 @@ class TrackDownloadManager @Inject constructor(
         _downloadProgress.update { map ->
             map + (track.id to TrackDownloadProgress(trackId = track.id, title = track.title))
         }
-        updateBatchFlag()
-        startForegroundServiceSafe()
-        requestQueue.trySend(QueuedRequest(track, deferred))
-        return deferred
+        return QueuedRequest(track, attemptId, deferred)
     }
 
     private fun updateBatchFlag() {
@@ -162,6 +238,10 @@ class TrackDownloadManager @Inject constructor(
     private fun cleanupQueuedState(trackId: String) {
         _downloadingIds.update { it - trackId }
         _downloadProgress.update { it - trackId }
+    }
+
+    private fun isAttemptCancelled(trackId: String, attemptId: Long): Boolean {
+        return trackId in cancelledIds || activeAttemptIds[trackId] != attemptId
     }
 
     private fun startForegroundServiceSafe() {
@@ -177,7 +257,7 @@ class TrackDownloadManager @Inject constructor(
         }
     }
 
-    private suspend fun executeDownload(track: Track): Result<Unit> {
+    private suspend fun executeDownload(track: Track, attemptId: Long): Result<Unit> {
         var tempFile: File? = null
         try {
             val quality = settingsRepository.settings.first().audioQuality
@@ -194,7 +274,7 @@ class TrackDownloadManager @Inject constructor(
                 .ifBlank { "track_${track.id.hashCode()}" }
             val dir = offlineDir
             val baseCanonical = dir.canonicalPath + File.separator
-            tempFile = File(dir, "$safeTrackId.tmp")
+            tempFile = File(dir, "${safeTrackId}_${attemptId}.tmp")
             require(tempFile.canonicalPath.startsWith(baseCanonical)) {
                 "Некорректный путь сохранения трека"
             }
@@ -204,12 +284,13 @@ class TrackDownloadManager @Inject constructor(
             var lastError: Exception? = null
 
             for (url in candidates) {
-                if (track.id in cancelledIds) {
+                if (isAttemptCancelled(track.id, attemptId)) {
                     throw CancellationException("Загрузка отменена")
                 }
                 try {
                     detectedExtension = downloadToTempFile(
                         trackId = track.id,
+                        attemptId = attemptId,
                         trackTitle = track.title,
                         streamUrl = url,
                         tempFile = tempFile
@@ -231,12 +312,13 @@ class TrackDownloadManager @Inject constructor(
                     .getOrThrow()
                     .map { it.url }
                 for (url in freshCandidates) {
-                    if (track.id in cancelledIds) {
+                    if (isAttemptCancelled(track.id, attemptId)) {
                         throw CancellationException("Загрузка отменена")
                     }
                     try {
                         detectedExtension = downloadToTempFile(
                             trackId = track.id,
+                            attemptId = attemptId,
                             trackTitle = track.title,
                             streamUrl = url,
                             tempFile = tempFile
@@ -259,6 +341,10 @@ class TrackDownloadManager @Inject constructor(
 
             if (!tempFile.exists() || tempFile.length() < MIN_VALID_AUDIO_BYTES) {
                 throw IOException("Скачанный аудиофайл пуст или повреждён")
+            }
+
+            if (isAttemptCancelled(track.id, attemptId)) {
+                throw CancellationException("Загрузка отменена")
             }
 
             val targetFile = File(dir, "$safeTrackId.$detectedExtension")
@@ -297,16 +383,22 @@ class TrackDownloadManager @Inject constructor(
         } catch (e: Exception) {
             return Result.failure(IOException(FriendlyErrorMapper.map(e, "Не удалось скачать трек"), e))
         } finally {
-            cancelledIds.remove(track.id)
             if (tempFile?.exists() == true) {
                 tempFile.delete()
             }
-            cleanupQueuedState(track.id)
+            synchronized(queueStateLock) {
+                if (activeAttemptIds[track.id] == attemptId) {
+                    activeAttemptIds.remove(track.id, attemptId)
+                    cancelledIds.remove(track.id)
+                    cleanupQueuedState(track.id)
+                }
+            }
         }
     }
 
     private fun downloadToTempFile(
         trackId: String,
+        attemptId: Long,
         trackTitle: String,
         streamUrl: String,
         tempFile: File
@@ -336,7 +428,7 @@ class TrackDownloadManager @Inject constructor(
             body.byteStream().use { input ->
                 tempFile.outputStream().use { output ->
                     while (true) {
-                        if (trackId in cancelledIds) {
+                        if (isAttemptCancelled(trackId, attemptId)) {
                             throw CancellationException("Загрузка отменена")
                         }
                         val read = input.read(buffer)
@@ -353,20 +445,26 @@ class TrackDownloadManager @Inject constructor(
                             } else {
                                 0f
                             }
-                            _downloadProgress.update { map ->
-                                map + (
-                                    trackId to TrackDownloadProgress(
-                                        trackId = trackId,
-                                        title = trackTitle,
-                                        fraction = fraction,
-                                        downloadedBytes = downloadedBytes,
-                                        totalBytes = totalBytes
-                                    )
-                                    )
+                            if (!isAttemptCancelled(trackId, attemptId)) {
+                                _downloadProgress.update { map ->
+                                    map + (
+                                        trackId to TrackDownloadProgress(
+                                            trackId = trackId,
+                                            title = trackTitle,
+                                            fraction = fraction,
+                                            downloadedBytes = downloadedBytes,
+                                            totalBytes = totalBytes
+                                        )
+                                        )
+                                }
                             }
                         }
                     }
+                    output.flush()
                 }
+            }
+            if (!isDownloadComplete(downloadedBytes = downloadedBytes, expectedTotalBytes = totalBytes)) {
+                throw IOException("Загрузка прервана до завершения передачи файла")
             }
             return extension
         }
@@ -383,6 +481,12 @@ class TrackDownloadManager @Inject constructor(
         internal const val MIN_VALID_AUDIO_BYTES = 16L * 1024L
         private const val PROGRESS_EMIT_INTERVAL_MS = 180L
         internal val SUPPORTED_AUDIO_EXTENSIONS = listOf("m4a", "webm", "mp3", "ogg")
+
+        internal fun isDownloadComplete(downloadedBytes: Long, expectedTotalBytes: Long): Boolean {
+            if (downloadedBytes < MIN_VALID_AUDIO_BYTES) return false
+            if (expectedTotalBytes > 0L && downloadedBytes < expectedTotalBytes) return false
+            return true
+        }
 
         internal fun isValidAudioContentType(contentType: String?): Boolean {
             val clean = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()

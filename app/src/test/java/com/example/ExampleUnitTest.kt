@@ -510,6 +510,129 @@ class ExampleUnitTest {
         assertEquals("Blinding Lights", title2)
     }
 
+    @Test
+    fun audioCacheProvider_buildsQualityAndFormatIsolatedCacheKeys() {
+        assertEquals(
+            "mp4",
+            com.example.playback.AudioCacheProvider.resolveFormatFamily("audio/mp4; codecs=\"mp4a.40.2\"")
+        )
+        assertEquals(
+            "webm",
+            com.example.playback.AudioCacheProvider.resolveFormatFamily("audio/webm; codecs=\"opus\"")
+        )
+        assertEquals(
+            "ogg",
+            com.example.playback.AudioCacheProvider.resolveFormatFamily("", "https://cdn.example/track.ogg")
+        )
+        assertEquals(
+            "mp3",
+            com.example.playback.AudioCacheProvider.resolveFormatFamily("audio/mpeg")
+        )
+
+        val highMp4 = com.example.playback.AudioCacheProvider.buildCacheKey(
+            trackId = "trk_1",
+            audioQuality = com.example.domain.model.AudioQuality.HIGH,
+            mimeType = "audio/mp4"
+        )
+        val highWebm = com.example.playback.AudioCacheProvider.buildCacheKey(
+            trackId = "trk_1",
+            audioQuality = com.example.domain.model.AudioQuality.HIGH,
+            mimeType = "audio/webm; codecs=\"opus\""
+        )
+        val saverMp4 = com.example.playback.AudioCacheProvider.buildCacheKey(
+            trackId = "trk_1",
+            audioQuality = com.example.domain.model.AudioQuality.DATA_SAVER,
+            mimeType = "audio/mp4"
+        )
+        assertTrue(highMp4 != highWebm)
+        assertTrue(highMp4 != saverMp4)
+        assertEquals(
+            "",
+            com.example.playback.AudioCacheProvider.buildCacheKey("   ", com.example.domain.model.AudioQuality.HIGH)
+        )
+    }
+
+    @Test
+    fun playbackManager_failoverSkipsCachedAndSameClientOnExpiredError() {
+        val cachedOnly = listOf(
+            com.example.domain.model.StreamCandidate(url = "https://cdn.example/c", source = "cached")
+        )
+        org.junit.Assert.assertNull(
+            com.example.playback.PlaybackManager.findNextFailoverCandidateIndex(
+                candidates = cachedOnly,
+                currentIndex = 0,
+                skipSameClientOnExpired = true
+            )
+        )
+
+        val multiClient = listOf(
+            com.example.domain.model.StreamCandidate(url = "https://cdn.example/1", source = "innertube_android"),
+            com.example.domain.model.StreamCandidate(url = "https://cdn.example/2", source = "innertube_android"),
+            com.example.domain.model.StreamCandidate(url = "https://cdn.example/3", source = "newpipe")
+        )
+        assertEquals(
+            2,
+            com.example.playback.PlaybackManager.findNextFailoverCandidateIndex(
+                candidates = multiClient,
+                currentIndex = 0,
+                skipSameClientOnExpired = true
+            )
+        )
+        assertEquals(
+            1,
+            com.example.playback.PlaybackManager.findNextFailoverCandidateIndex(
+                candidates = multiClient,
+                currentIndex = 0,
+                skipSameClientOnExpired = false
+            )
+        )
+
+        assertTrue(
+            com.example.playback.PlaybackManager.isExpiredOrAccessError(
+                IllegalStateException("Response code: 403 Forbidden")
+            )
+        )
+        assertTrue(
+            com.example.playback.PlaybackManager.isExpiredOrAccessError(
+                java.io.IOException("HTTP 410 Gone")
+            )
+        )
+        assertFalse(
+            com.example.playback.PlaybackManager.isExpiredOrAccessError(
+                SocketTimeoutException("read timed out")
+            )
+        )
+    }
+
+    @Test
+    fun trackDownloadManager_rejectsTruncatedAndTooSmallPayloads() {
+        assertFalse(com.example.data.local.TrackDownloadManager.isDownloadComplete(1024L, 1024L))
+        assertFalse(com.example.data.local.TrackDownloadManager.isDownloadComplete(32_768L, 65_536L))
+        assertTrue(com.example.data.local.TrackDownloadManager.isDownloadComplete(32_768L, 32_768L))
+        assertTrue(com.example.data.local.TrackDownloadManager.isDownloadComplete(32_768L, -1L))
+    }
+
+    @Test
+    fun lyricsRepository_normalizesCyrillicYoKeysAndEvictsOldestViaLru() {
+        val repo = LyricsRepository(OkHttpClient())
+        assertEquals(
+            repo.buildCacheKey("Мёд", "Всё ещё здесь"),
+            repo.buildCacheKey("Мед", "Все еще здесь")
+        )
+
+        val dummy = com.example.domain.model.LyricsResult(
+            lines = listOf(com.example.domain.model.LyricLine(0L, "Line")),
+            plainLyrics = "Line",
+            isSynced = true
+        )
+        for (i in 0 until 65) {
+            repo.cacheLyrics("artist_$i|song_$i", dummy)
+        }
+        assertEquals(50, repo.cacheSize())
+        assertFalse(repo.hasCachedKey("artist_0|song_0"))
+        assertTrue(repo.hasCachedKey("artist_64|song_64"))
+    }
+
     private class FakeChain(private val req: okhttp3.Request) : okhttp3.Interceptor.Chain {
         override fun request(): okhttp3.Request = req
         override fun proceed(request: okhttp3.Request): okhttp3.Response {
