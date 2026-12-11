@@ -117,10 +117,12 @@ class LibraryRepositoryImpl @Inject constructor(
         val safeTrackId = trackId.replace(Regex("[^A-Za-z0-9_-]"), "_")
             .ifBlank { "track_${trackId.hashCode()}" }
         val candidates = buildList {
-            add(File(baseDir, "$safeTrackId.m4a"))
             if (!storedPath.isNullOrBlank()) {
                 val fileName = File(storedPath).name
                 if (fileName.isNotBlank()) add(File(baseDir, fileName))
+            }
+            listOf("m4a", "webm", "mp3", "ogg").forEach { ext ->
+                add(File(baseDir, "$safeTrackId.$ext"))
             }
         }
         return candidates.firstOrNull { candidate ->

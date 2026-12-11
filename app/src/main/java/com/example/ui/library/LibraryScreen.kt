@@ -506,6 +506,7 @@ fun LibraryScreen(
                 favoriteIds = uiState.favoriteIds,
                 downloadedIds = uiState.downloadedIds,
                 downloadingIds = uiState.downloadingIds,
+                downloadProgress = uiState.downloadProgress,
                 currentTrackId = uiState.playbackState.currentTrack?.id,
                 emptyIcon = Icons.Rounded.Favorite,
                 emptyTitle = if (normalizedFilter.isNotEmpty()) "Ничего не найдено" else "Пока нет избранных треков",
@@ -524,6 +525,7 @@ fun LibraryScreen(
                 onStartRadio = { track -> viewModel.startTrackRadio(track, onShowMessage) },
                 onToggleFavorite = viewModel::toggleFavorite,
                 onToggleDownload = { track -> viewModel.toggleDownload(track, onShowMessage) },
+                onCancelDownload = { trackId -> viewModel.cancelDownload(trackId, onShowMessage) },
                 onAddToPlaylist = { trackForPlaylistDialog = it }
             )
 
@@ -532,6 +534,7 @@ fun LibraryScreen(
                 favoriteIds = uiState.favoriteIds,
                 downloadedIds = uiState.downloadedIds,
                 downloadingIds = uiState.downloadingIds,
+                downloadProgress = uiState.downloadProgress,
                 currentTrackId = uiState.playbackState.currentTrack?.id,
                 emptyIcon = SonoraIcons.DownloadDone,
                 emptyTitle = if (normalizedFilter.isNotEmpty()) "Ничего не найдено" else "Нет скачанных треков",
@@ -550,6 +553,7 @@ fun LibraryScreen(
                 onStartRadio = { track -> viewModel.startTrackRadio(track, onShowMessage) },
                 onToggleFavorite = viewModel::toggleFavorite,
                 onToggleDownload = { track -> viewModel.toggleDownload(track, onShowMessage) },
+                onCancelDownload = { trackId -> viewModel.cancelDownload(trackId, onShowMessage) },
                 onAddToPlaylist = { trackForPlaylistDialog = it }
             )
 
@@ -558,6 +562,7 @@ fun LibraryScreen(
                 favoriteIds = uiState.favoriteIds,
                 downloadedIds = uiState.downloadedIds,
                 downloadingIds = uiState.downloadingIds,
+                downloadProgress = uiState.downloadProgress,
                 currentTrackId = uiState.playbackState.currentTrack?.id,
                 emptyIcon = SonoraIcons.History,
                 emptyTitle = if (normalizedFilter.isNotEmpty()) "Ничего не найдено" else "История прослушивания пуста",
@@ -581,6 +586,7 @@ fun LibraryScreen(
                 onStartRadio = { track -> viewModel.startTrackRadio(track, onShowMessage) },
                 onToggleFavorite = viewModel::toggleFavorite,
                 onToggleDownload = { track -> viewModel.toggleDownload(track, onShowMessage) },
+                onCancelDownload = { trackId -> viewModel.cancelDownload(trackId, onShowMessage) },
                 onAddToPlaylist = { trackForPlaylistDialog = it }
             )
         }
@@ -948,6 +954,7 @@ private fun TrackCollectionTabContent(
     favoriteIds: Set<String>,
     downloadedIds: Set<String>,
     downloadingIds: Set<String>,
+    downloadProgress: Map<String, com.example.domain.model.TrackDownloadProgress>,
     currentTrackId: String?,
     emptyIcon: androidx.compose.ui.graphics.vector.ImageVector,
     emptyTitle: String,
@@ -960,6 +967,7 @@ private fun TrackCollectionTabContent(
     onStartRadio: (Track) -> Unit,
     onToggleFavorite: (Track) -> Unit,
     onToggleDownload: (Track) -> Unit,
+    onCancelDownload: (String) -> Unit,
     onAddToPlaylist: (Track) -> Unit
 ) {
     if (tracks.isEmpty()) {
@@ -1027,11 +1035,13 @@ private fun TrackCollectionTabContent(
                     isFavorite = track.id in favoriteIds,
                     isDownloaded = track.id in downloadedIds,
                     isDownloading = track.id in downloadingIds,
+                    downloadProgress = downloadProgress[track.id]?.fraction,
                     onPlayClick = { onPlayTrack(track) },
                     onFavoriteClick = { onToggleFavorite(track) },
                     onPlayNextClick = { onPlayNext(track) },
                     onStartRadioClick = { onStartRadio(track) },
                     onDownloadClick = { onToggleDownload(track) },
+                    onCancelDownloadClick = { onCancelDownload(track.id) },
                     onAddToPlaylistClick = { onAddToPlaylist(track) }
                 )
             }

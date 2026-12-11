@@ -24,6 +24,7 @@ import javax.inject.Singleton
 sealed interface UpdateCheckOutcome {
     data class UpdateAvailable(val info: AppUpdateInfo) : UpdateCheckOutcome
     data class UpToDate(val currentVersion: String) : UpdateCheckOutcome
+    data object NotConfigured : UpdateCheckOutcome
     data class Failure(val message: String) : UpdateCheckOutcome
 }
 
@@ -45,6 +46,13 @@ class AppUpdateRepository @Inject constructor(
     private val updatesDir: File
         get() = File(context.cacheDir, "updates").apply { mkdirs() }
 
+    fun isUpdateSourceConfigured(repoSlug: String = BuildConfig.GITHUB_REPOSITORY): Boolean {
+        val clean = repoSlug.trim()
+        return clean.contains("/") &&
+            !clean.contains("YOUR_GITHUB_OWNER", ignoreCase = true) &&
+            !clean.contains("YOUR_REPO", ignoreCase = true)
+    }
+
     suspend fun checkForUpdate(): UpdateCheckOutcome = withContext(Dispatchers.IO) {
         if (!networkMonitor.isOnline.value) {
             return@withContext UpdateCheckOutcome.Failure(
@@ -53,10 +61,8 @@ class AppUpdateRepository @Inject constructor(
         }
 
         val repoSlug = BuildConfig.GITHUB_REPOSITORY.trim()
-        if (!repoSlug.contains("/") || repoSlug.startsWith("YOUR_GITHUB_OWNER")) {
-            return@withContext UpdateCheckOutcome.Failure(
-                "Укажите owner/repo в app/build.gradle.kts (GITHUB_REPOSITORY) или соберите релиз через GitHub Actions."
-            )
+        if (!isUpdateSourceConfigured(repoSlug)) {
+            return@withContext UpdateCheckOutcome.NotConfigured
         }
 
         val apiUrl = "https://api.github.com/repos/$repoSlug/releases/latest"

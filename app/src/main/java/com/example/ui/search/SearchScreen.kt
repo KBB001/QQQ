@@ -172,6 +172,7 @@ fun SearchScreen(
     onShowMessage: (String) -> Unit,
     onOpenPlaylist: (Long) -> Unit = {},
     pendingQuery: String? = null,
+    pendingAutoPlay: Boolean = false,
     onConsumePendingQuery: () -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel()
 ) {
@@ -180,10 +181,10 @@ fun SearchScreen(
     val clipboardManager = LocalClipboardManager.current
     var trackForPlaylistDialog by remember { mutableStateOf<Track?>(null) }
 
-    LaunchedEffect(pendingQuery) {
+    LaunchedEffect(pendingQuery, pendingAutoPlay) {
         val q = pendingQuery?.trim()
         if (!q.isNullOrBlank()) {
-            viewModel.submitSearch(q)
+            viewModel.submitSearch(overrideQuery = q, autoPlayTopResult = pendingAutoPlay)
             onConsumePendingQuery()
         }
     }
@@ -463,6 +464,7 @@ fun SearchScreen(
                                 isFavorite = track.id in uiState.favoriteIds,
                                 isDownloaded = track.id in uiState.downloadedIds,
                                 isDownloading = track.id in uiState.downloadingIds,
+                                downloadProgress = uiState.downloadProgress[track.id]?.fraction,
                                 onPlayClick = {
                                     keyboardController?.hide()
                                     viewModel.playTrack(track, uiState.localMatches)
@@ -474,6 +476,7 @@ fun SearchScreen(
                                 },
                                 onStartRadioClick = { viewModel.startTrackRadio(track, onShowMessage) },
                                 onDownloadClick = { viewModel.toggleDownload(track, onShowMessage) },
+                                onCancelDownloadClick = { viewModel.cancelDownload(track.id, onShowMessage) },
                                 onAddToPlaylistClick = { trackForPlaylistDialog = track }
                             )
                         }
@@ -1144,6 +1147,7 @@ fun SearchScreen(
                                 isFavorite = track.id in uiState.favoriteIds,
                                 isDownloaded = track.id in uiState.downloadedIds,
                                 isDownloading = track.id in uiState.downloadingIds,
+                                downloadProgress = uiState.downloadProgress[track.id]?.fraction,
                                 onPlayClick = {
                                     keyboardController?.hide()
                                     viewModel.playTrack(track, results.items)
@@ -1155,6 +1159,7 @@ fun SearchScreen(
                                 },
                                 onStartRadioClick = { viewModel.startTrackRadio(track, onShowMessage) },
                                 onDownloadClick = { viewModel.toggleDownload(track, onShowMessage) },
+                                onCancelDownloadClick = { viewModel.cancelDownload(track.id, onShowMessage) },
                                 onAddToPlaylistClick = { trackForPlaylistDialog = track }
                             )
                         }

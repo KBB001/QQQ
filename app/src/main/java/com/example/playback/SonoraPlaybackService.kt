@@ -18,8 +18,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionError
 import com.example.MainActivity
-import com.example.domain.model.PlaybackState
 import com.example.domain.model.Track
 import com.example.domain.repository.LibraryRepository
 import com.example.domain.repository.SettingsRepository
@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -132,6 +133,9 @@ class SonoraPlaybackService : MediaLibraryService() {
                         .buildUpon()
                         .setAudioOffloadPreferences(offloadPrefs)
                         .build()
+                    if (eqEnabled && exoPlayer.audioSessionId > 0) {
+                        equalizerManager.attachToSession(exoPlayer.audioSessionId, forceReattach = true)
+                    }
                 }
         }
 
@@ -152,6 +156,7 @@ class SonoraPlaybackService : MediaLibraryService() {
                         title = state.currentTrack?.title?.takeIf { it.isNotBlank() } ?: "Sonora",
                         artist = state.currentTrack?.artist?.takeIf { it.isNotBlank() }
                             ?: "Нажмите для воспроизведения",
+                        artworkUrl = state.currentTrack?.thumbnailUrl.orEmpty(),
                         isPlaying = state.isPlaying
                     )
                 }
@@ -189,8 +194,17 @@ class SonoraPlaybackService : MediaLibraryService() {
         val artist = state.currentTrack?.artist?.takeIf { it.isNotBlank() }
             ?: metadata.artist?.toString()?.takeIf { it.isNotBlank() }
             ?: "Нажмите для воспроизведения"
+        val artworkUrl = state.currentTrack?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: metadata.artworkUri?.toString().orEmpty()
         val isPlaying = player.isPlaying
-        pushWidgetSnapshot(WidgetSnapshot(title = title, artist = artist, isPlaying = isPlaying))
+        pushWidgetSnapshot(
+            WidgetSnapshot(
+                title = title,
+                artist = artist,
+                artworkUrl = artworkUrl,
+                isPlaying = isPlaying
+            )
+        )
     }
 
     private fun pushWidgetSnapshot(snapshot: WidgetSnapshot) {
@@ -202,6 +216,7 @@ class SonoraPlaybackService : MediaLibraryService() {
                 context = this@SonoraPlaybackService,
                 title = snapshot.title,
                 artist = snapshot.artist,
+                artworkUrl = snapshot.artworkUrl,
                 isPlaying = snapshot.isPlaying
             )
         }
@@ -234,7 +249,10 @@ class SonoraPlaybackService : MediaLibraryService() {
         private val exoPlayer: ExoPlayer
     ) : ForwardingPlayer(exoPlayer) {
 
-        private fun hasActiveQueue(): Boolean = playbackManager.playbackState.value.queue.isNotEmpty()
+        private fun hasActiveQueue(): Boolean {
+            val state = playbackManager.playbackState.value
+            return state.queue.isNotEmpty() || state.currentTrack != null
+        }
 
         override fun getAvailableCommands(): Player.Commands {
             val base = super.getAvailableCommands()
@@ -260,31 +278,44 @@ class SonoraPlaybackService : MediaLibraryService() {
         }
 
         override fun play() {
-            if (exoPlayer.mediaItemCount == 0 && playbackManager.playbackState.value.currentTrack != null) {
-                playbackManager.togglePlayPause()
+            if (exoPlayer.mediaItemCount == 0) {
+                serviceScope.launch {
+                    playbackManager.awaitReadyAndTogglePlayPause()
+                }
             } else {
                 super.play()
             }
         }
 
         override fun seekToNext() {
-            playbackManager.skipNext()
+            serviceScope.launch {
+                playbackManager.awaitReadyAndSkipNext()
+            }
         }
 
         override fun seekToNextMediaItem() {
-            playbackManager.skipNext()
+            serviceScope.launch {
+                playbackManager.awaitReadyAndSkipNext()
+            }
         }
 
         override fun seekToPrevious() {
-            playbackManager.skipPrevious()
+            serviceScope.launch {
+                playbackManager.awaitReadyAndSkipPrevious()
+            }
         }
 
         override fun seekToPreviousMediaItem() {
-            playbackManager.skipPrevious()
+            serviceScope.launch {
+                playbackManager.awaitReadyAndSkipPrevious()
+            }
         }
     }
 
+    @OptIn(UnstableApi::class)
     private inner class SonoraLibraryCallback : MediaLibrarySession.Callback {
+
+        private val cachedSearchResults = ConcurrentHashMap<String, List<Track>>()
 
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
@@ -332,10 +363,96 @@ class SonoraPlaybackService : MediaLibraryService() {
                         NODE_HISTORY -> libraryRepository.observeHistory().first()
                         else -> emptyList()
                     }
-                    val items = tracks.map { it.toMediaItem() }
+                    val safePageSize = pageSize.coerceAtLeast(1)
+                    val fromIndex = (page.coerceAtLeast(0) * safePageSize).coerceAtMost(tracks.size)
+                    val toIndex = (fromIndex + safePageSize).coerceAtMost(tracks.size)
+                    val items = tracks.subList(fromIndex, toIndex).map { it.toMediaItem() }
                     future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
                 }.onFailure {
                     future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                }
+            }
+            return future
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val future = SettableFuture.create<LibraryResult<MediaItem>>()
+            serviceScope.launch(Dispatchers.IO) {
+                val track = findKnownTrack(mediaId)
+                if (track != null) {
+                    future.set(LibraryResult.ofItem(track.toMediaItem(), null))
+                } else {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                }
+            }
+            return future
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<Void>> {
+            val future = SettableFuture.create<LibraryResult<Void>>()
+            serviceScope.launch(Dispatchers.IO) {
+                val tracks = searchKnownAndRemoteTracks(query)
+                cachedSearchResults[query] = tracks
+                session.notifySearchResultChanged(browser, query, tracks.size, params)
+                future.set(LibraryResult.ofVoid(params))
+            }
+            return future
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+            serviceScope.launch(Dispatchers.IO) {
+                val tracks = cachedSearchResults[query] ?: searchKnownAndRemoteTracks(query).also {
+                    cachedSearchResults[query] = it
+                }
+                val safePageSize = pageSize.coerceAtLeast(1)
+                val fromIndex = (page.coerceAtLeast(0) * safePageSize).coerceAtMost(tracks.size)
+                val toIndex = (fromIndex + safePageSize).coerceAtMost(tracks.size)
+                val items = tracks.subList(fromIndex, toIndex).map { it.toMediaItem() }
+                future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+            }
+            return future
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val state = playbackManager.playbackState.value
+                    val queue = state.queue.ifEmpty {
+                        libraryRepository.observeHistory().first().ifEmpty {
+                            libraryRepository.observeDownloadedTracks().first()
+                        }
+                    }
+                    val startIndex = if (state.queue.isNotEmpty() && state.currentIndex in queue.indices) {
+                        state.currentIndex
+                    } else {
+                        0
+                    }
+                    val startPos = if (state.queue.isNotEmpty()) state.positionMs.coerceAtLeast(0L) else 0L
+                    val items = queue.map { it.toMediaItem() }
+                    future.set(MediaSession.MediaItemsWithStartPosition(items, startIndex, startPos))
+                }.onFailure {
+                    future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
                 }
             }
             return future
@@ -350,17 +467,11 @@ class SonoraPlaybackService : MediaLibraryService() {
             serviceScope.launch(Dispatchers.IO) {
                 runCatching {
                     val quality = settingsRepository.settings.first().audioQuality
-                    val downloads = libraryRepository.observeDownloadedTracks().first()
-                    val favorites = libraryRepository.observeFavorites().first()
-                    val history = libraryRepository.observeHistory().first()
-                    val queue = playbackManager.playbackState.value.queue
-                    val trackById = (downloads + favorites + history + queue).associateBy { it.id }
-
                     val resolvedItems = mediaItems.map { item ->
                         if (item.localConfiguration?.uri != null) {
                             item
                         } else {
-                            val track = trackById[item.mediaId]
+                            val track = findKnownTrack(item.mediaId)
                             val localPath = track?.localFilePath?.takeIf { File(it).exists() }
                                 ?: libraryRepository.getDownloadedFilePath(item.mediaId)?.takeIf { File(it).exists() }
                             val resolvedUri = when {
@@ -374,6 +485,11 @@ class SonoraPlaybackService : MediaLibraryService() {
                             if (resolvedUri != null) {
                                 item.buildUpon()
                                     .setUri(resolvedUri)
+                                    .apply {
+                                        if (localPath == null && item.mediaId.isNotBlank()) {
+                                            setCustomCacheKey(item.mediaId)
+                                        }
+                                    }
                                     .build()
                             } else {
                                 item
@@ -386,6 +502,37 @@ class SonoraPlaybackService : MediaLibraryService() {
                 }
             }
             return future
+        }
+
+        private suspend fun findKnownTrack(mediaId: String): Track? {
+            if (mediaId.isBlank()) return null
+            val queueMatch = playbackManager.playbackState.value.queue.firstOrNull { it.id == mediaId }
+            if (queueMatch != null) return queueMatch
+            cachedSearchResults.values.forEach { list ->
+                list.firstOrNull { it.id == mediaId }?.let { return it }
+            }
+            val downloads = libraryRepository.observeDownloadedTracks().first()
+            downloads.firstOrNull { it.id == mediaId }?.let { return it }
+            val favorites = libraryRepository.observeFavorites().first()
+            favorites.firstOrNull { it.id == mediaId }?.let { return it }
+            val history = libraryRepository.observeHistory().first()
+            return history.firstOrNull { it.id == mediaId }
+        }
+
+        private suspend fun searchKnownAndRemoteTracks(query: String): List<Track> {
+            val normalized = query.trim()
+            if (normalized.isEmpty()) return emptyList()
+            val remote = youTubeRepository.searchTracks(normalized).getOrNull().orEmpty()
+            if (remote.isNotEmpty()) return remote
+            val localPool = (
+                libraryRepository.observeDownloadedTracks().first() +
+                    libraryRepository.observeFavorites().first() +
+                    libraryRepository.observeHistory().first()
+                ).distinctBy { it.id }
+            return localPool.filter {
+                it.title.contains(normalized, ignoreCase = true) ||
+                    it.artist.contains(normalized, ignoreCase = true)
+            }
         }
 
         private fun browsableNode(id: String, title: String): MediaItem {
@@ -406,7 +553,10 @@ class SonoraPlaybackService : MediaLibraryService() {
             val artworkUri = thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
             return MediaItem.Builder()
                 .setMediaId(id)
-                .apply { if (uri != null) setUri(uri) }
+                .apply {
+                    if (uri != null) setUri(uri)
+                    else if (id.isNotBlank()) setCustomCacheKey(id)
+                }
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(title)
@@ -423,6 +573,7 @@ class SonoraPlaybackService : MediaLibraryService() {
     private data class WidgetSnapshot(
         val title: String,
         val artist: String,
+        val artworkUrl: String,
         val isPlaying: Boolean
     )
 

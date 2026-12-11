@@ -13,8 +13,10 @@ import com.example.domain.model.PlaybackProgress
 import com.example.domain.model.PlaybackState
 import com.example.domain.model.Playlist
 import com.example.domain.model.Track
+import com.example.domain.model.TrackDownloadProgress
 import com.example.domain.repository.LibraryRepository
 import com.example.domain.repository.SettingsRepository
+import com.example.domain.repository.YouTubeAccountRepository
 import com.example.playback.EqualizerState
 import com.example.playback.PlaybackManager
 import com.example.playback.SonoraEqualizerManager
@@ -42,6 +44,7 @@ data class PlayerUiState(
     val favoriteIds: Set<String> = emptySet(),
     val downloadedIds: Set<String> = emptySet(),
     val downloadingIds: Set<String> = emptySet(),
+    val downloadProgress: Map<String, TrackDownloadProgress> = emptyMap(),
     val playlists: List<Playlist> = emptyList(),
     val lyricsState: LyricsUiState = LyricsUiState.Idle,
     val equalizerState: EqualizerState = EqualizerState(),
@@ -57,41 +60,66 @@ class PlayerViewModel @Inject constructor(
     private val equalizerManager: SonoraEqualizerManager,
     private val trackDownloadManager: TrackDownloadManager,
     private val networkMonitor: NetworkMonitor,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val youTubeAccountRepository: YouTubeAccountRepository
 ) : ViewModel() {
 
     private val lyricsFlow = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
     private var lyricsJob: Job? = null
 
     val playbackProgress: StateFlow<PlaybackProgress> = playbackManager.playbackProgress
+    val youtubeSessionExpiredMessage: StateFlow<String?> = youTubeAccountRepository.sessionExpiredMessage
 
-    val uiState: StateFlow<PlayerUiState> = combine(
-        playbackManager.playbackState,
+    private val librarySignalsFlow = combine(
         libraryRepository.observeFavoriteIds(),
         libraryRepository.observeDownloadedIds(),
         trackDownloadManager.downloadingIds,
-        libraryRepository.observePlaylists(),
+        trackDownloadManager.downloadProgress,
+        libraryRepository.observePlaylists()
+    ) { favoriteIds, downloadedIds, downloadingIds, progress, playlists ->
+        PlayerLibrarySignals(
+            favoriteIds = favoriteIds,
+            downloadedIds = downloadedIds,
+            downloadingIds = downloadingIds,
+            downloadProgress = progress,
+            playlists = playlists
+        )
+    }
+
+    val uiState: StateFlow<PlayerUiState> = combine(
+        playbackManager.playbackState,
+        librarySignalsFlow,
         lyricsFlow,
         equalizerManager.state,
         networkMonitor.isOnline,
         settingsRepository.settings
     ) { values ->
         @Suppress("UNCHECKED_CAST")
+        val signals = values[1] as PlayerLibrarySignals
         PlayerUiState(
             playbackState = values[0] as PlaybackState,
-            favoriteIds = values[1] as Set<String>,
-            downloadedIds = values[2] as Set<String>,
-            downloadingIds = values[3] as Set<String>,
-            playlists = values[4] as List<Playlist>,
-            lyricsState = values[5] as LyricsUiState,
-            equalizerState = values[6] as EqualizerState,
-            isOnline = values[7] as Boolean,
-            settings = values[8] as AppSettings
+            favoriteIds = signals.favoriteIds,
+            downloadedIds = signals.downloadedIds,
+            downloadingIds = signals.downloadingIds,
+            downloadProgress = signals.downloadProgress,
+            playlists = signals.playlists,
+            lyricsState = values[2] as LyricsUiState,
+            equalizerState = values[3] as EqualizerState,
+            isOnline = values[4] as Boolean,
+            settings = values[5] as AppSettings
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = PlayerUiState()
+    )
+
+    private data class PlayerLibrarySignals(
+        val favoriteIds: Set<String>,
+        val downloadedIds: Set<String>,
+        val downloadingIds: Set<String>,
+        val downloadProgress: Map<String, TrackDownloadProgress>,
+        val playlists: List<Playlist>
     )
 
     init {
@@ -115,14 +143,36 @@ class PlayerViewModel @Inject constructor(
         loadLyricsForTrack(track)
     }
 
-    private fun loadLyricsForTrack(track: Track) {
+    fun searchLyricsManually(artist: String, title: String) {
+        val track = uiState.value.playbackState.currentTrack ?: return
+        loadLyricsForTrack(
+            track = track,
+            overrideArtist = artist.trim(),
+            overrideTitle = title.trim()
+        )
+    }
+
+    fun resolveDefaultLyricsFields(track: Track): Pair<String, String> =
+        lyricsRepository.resolveSearchArtistAndTitle(track.title, track.artist)
+
+    fun dismissYouTubeSessionExpired() {
+        youTubeAccountRepository.dismissSessionExpiredNotice()
+    }
+
+    private fun loadLyricsForTrack(
+        track: Track,
+        overrideArtist: String? = null,
+        overrideTitle: String? = null
+    ) {
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             lyricsFlow.value = LyricsUiState.Loading
             lyricsRepository.fetchLyrics(
                 title = track.title,
                 artist = track.artist,
-                durationSeconds = track.durationSeconds
+                durationSeconds = track.durationSeconds,
+                overrideArtist = overrideArtist,
+                overrideTitle = overrideTitle
             ).fold(
                 onSuccess = { result ->
                     lyricsFlow.value = LyricsUiState.Success(result)
@@ -201,17 +251,31 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun cancelDownload(trackId: String, onNotice: ((String) -> Unit)? = null) {
+        trackDownloadManager.cancelDownload(trackId)
+        onNotice?.invoke("Загрузка отменена")
+    }
+
     fun toggleDownload(track: Track, onNotice: (String) -> Unit) {
         viewModelScope.launch {
-            if (track.id in uiState.value.downloadedIds) {
-                trackDownloadManager.removeDownload(track.id)
-                onNotice("Офлайн-копия удалена")
-            } else {
-                onNotice("Загрузка «${track.title}»...")
-                trackDownloadManager.downloadTrack(track).onSuccess {
-                    onNotice("Сохранено для офлайн-прослушивания")
-                }.onFailure { err ->
-                    onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+            when (track.id) {
+                in uiState.value.downloadingIds -> {
+                    trackDownloadManager.cancelDownload(track.id)
+                    onNotice("Загрузка отменена")
+                }
+                in uiState.value.downloadedIds -> {
+                    trackDownloadManager.removeDownload(track.id)
+                    onNotice("Офлайн-копия удалена")
+                }
+                else -> {
+                    onNotice("Добавлено в очередь загрузки: «${track.title}»")
+                    trackDownloadManager.downloadTrack(track).onSuccess {
+                        onNotice("Сохранено для офлайн-прослушивания")
+                    }.onFailure { err ->
+                        if (err !is kotlinx.coroutines.CancellationException) {
+                            onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+                        }
+                    }
                 }
             }
         }
@@ -228,6 +292,8 @@ class PlayerViewModel @Inject constructor(
             libraryRepository.createPlaylist(name = name, initialTracks = listOf(track))
         }
     }
+
+    fun retryCurrentTrack() = playbackManager.retryCurrentTrack()
 
     fun clearError() = playbackManager.clearError()
 }

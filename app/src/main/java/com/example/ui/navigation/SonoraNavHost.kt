@@ -119,6 +119,7 @@ private val topLevelDestinations = listOf(
 @Composable
 fun SonoraNavHost(
     pendingSearchQuery: String? = null,
+    pendingSearchAutoPlay: Boolean = false,
     onConsumePendingSearchQuery: () -> Unit = {},
     startupUpdateTag: String? = null,
     onConsumeStartupUpdate: () -> Unit = {},
@@ -138,6 +139,7 @@ fun SonoraNavHost(
         currentDestination?.hasRoute<SonoraRoute.SecuritySettings>() == true
 
     val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
+    val youtubeSessionExpiredMessage by playerViewModel.youtubeSessionExpiredMessage.collectAsStateWithLifecycle()
     val playbackState = playerUiState.playbackState
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -146,8 +148,27 @@ fun SonoraNavHost(
     LaunchedEffect(playbackState.errorMessage, isNowPlayingScreen) {
         val message = playbackState.errorMessage
         if (!message.isNullOrBlank() && !isNowPlayingScreen) {
-            snackbarHostState.showSnackbar(message)
-            playerViewModel.clearError()
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = "Повторить"
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                playerViewModel.retryCurrentTrack()
+            }
+        }
+    }
+
+    LaunchedEffect(youtubeSessionExpiredMessage) {
+        val expiredMsg = youtubeSessionExpiredMessage
+        if (!expiredMsg.isNullOrBlank()) {
+            val result = snackbarHostState.showSnackbar(
+                message = expiredMsg,
+                actionLabel = "Войти"
+            )
+            playerViewModel.dismissYouTubeSessionExpired()
+            if (result == SnackbarResult.ActionPerformed) {
+                navController.navigate(SonoraRoute.YouTubeLogin(resetSession = true))
+            }
         }
     }
 
@@ -216,7 +237,8 @@ fun SonoraNavHost(
                             progressFlow = playerViewModel.playbackProgress,
                             onOpenNowPlaying = { navController.navigate(SonoraRoute.NowPlaying) },
                             onTogglePlayPause = playerViewModel::togglePlayPause,
-                            onSkipNext = playerViewModel::skipNext
+                            onSkipNext = playerViewModel::skipNext,
+                            onRetry = playerViewModel::retryCurrentTrack
                         )
                         Column {
                             androidx.compose.material3.HorizontalDivider(
@@ -381,6 +403,7 @@ fun SonoraNavHost(
                                         navController.navigate(SonoraRoute.PlaylistDetail(playlistId))
                                     },
                                     pendingQuery = pendingSearchQuery,
+                                    pendingAutoPlay = pendingSearchAutoPlay,
                                     onConsumePendingQuery = onConsumePendingSearchQuery
                                 )
                             }
@@ -503,6 +526,7 @@ fun SonoraNavHost(
                                 onOpenNowPlaying = { navController.navigate(SonoraRoute.NowPlaying) },
                                 onTogglePlayPause = playerViewModel::togglePlayPause,
                                 onSkipNext = playerViewModel::skipNext,
+                                onRetry = playerViewModel::retryCurrentTrack,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .navigationBarsPadding()

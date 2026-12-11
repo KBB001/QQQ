@@ -7,8 +7,8 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -17,6 +17,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -26,12 +27,21 @@ import javax.inject.Singleton
 @Singleton
 class AudioCacheProvider @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val okHttpClient: OkHttpClient,
     private val securityStatusTracker: SecurityStatusTracker? = null
 ) {
     private val cacheDir = File(context.cacheDir, "sonora_audio_cache").apply { mkdirs() }
     private val databaseProvider by lazy { StandaloneDatabaseProvider(context) }
     private val activePrefetchIds = ConcurrentHashMap.newKeySet<String>()
-    private val prefetchedTrackUrls = ConcurrentHashMap<String, String>()
+    private val prefetchedTrackIds = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Keys cached audio spans by `DataSpec.key` (set to `track.id` via `MediaItem.customCacheKey`
+     * or prefetch `DataSpec.setKey`), keeping cached audio usable even after signed CDN URLs rotate.
+     */
+    private val stableTrackCacheKeyFactory = CacheKeyFactory { dataSpec ->
+        dataSpec.key?.takeIf { it.isNotBlank() } ?: dataSpec.uri.toString()
+    }
 
     val simpleCache: SimpleCache by lazy {
         SimpleCache(
@@ -42,25 +52,30 @@ class AudioCacheProvider @Inject constructor(
     }
 
     private fun buildHttpUpstreamFactory(): DataSource.Factory {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Android 14; Mobile) Sonora/1.0")
-            .setAllowCrossProtocolRedirects(false)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
-
+        val httpFactory = OkHttpDataSource.Factory(
+            baseClient = okHttpClient,
+            securityStatusTracker = securityStatusTracker
+        )
         return DefaultDataSource.Factory(context, httpFactory)
     }
 
     fun buildCacheDataSourceFactory(): DataSource.Factory {
         return CacheDataSource.Factory()
             .setCache(simpleCache)
+            .setCacheKeyFactory(stableTrackCacheKeyFactory)
             .setUpstreamDataSourceFactory(buildHttpUpstreamFactory())
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    fun hasCachedAudio(trackId: String): Boolean {
+        if (trackId.isBlank()) return false
+        return runCatching {
+            simpleCache.getCachedBytes(trackId, 0L, MIN_CACHE_HIT_BYTES) >= MIN_CACHE_HIT_BYTES
+        }.getOrDefault(false)
+    }
+
     /**
-     * Prefetches the opening audio segment of [streamUrl] into [simpleCache] for instant gapless
-     * track transitions without downloading full files over metered connections.
+     * Prefetches the opening audio segment of [streamUrl] into [simpleCache] under [trackId].
      */
     suspend fun prefetchTrackSegment(
         trackId: String,
@@ -72,24 +87,26 @@ class AudioCacheProvider @Inject constructor(
             securityStatusTracker?.recordBlockedInsecureConnection(streamUrl)
             return@withContext
         }
-        if (prefetchedTrackUrls[trackId] == streamUrl) return@withContext
+        if (trackId in prefetchedTrackIds && hasCachedAudio(trackId)) return@withContext
         if (!activePrefetchIds.add(trackId)) return@withContext
 
         try {
             val cacheDataSource = CacheDataSource.Factory()
                 .setCache(simpleCache)
+                .setCacheKeyFactory(stableTrackCacheKeyFactory)
                 .setUpstreamDataSourceFactory(buildHttpUpstreamFactory())
                 .createDataSource()
 
             val dataSpec = DataSpec.Builder()
                 .setUri(streamUrl)
+                .setKey(trackId)
                 .setPosition(0L)
                 .setLength(maxBytes.coerceAtLeast(256L * 1024L))
                 .build()
 
             val writer = CacheWriter(cacheDataSource, dataSpec, null, null)
             writer.cache()
-            prefetchedTrackUrls[trackId] = streamUrl
+            prefetchedTrackIds.add(trackId)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -104,7 +121,7 @@ class AudioCacheProvider @Inject constructor(
     }
 
     suspend fun clearCache() = withContext(Dispatchers.IO) {
-        prefetchedTrackUrls.clear()
+        prefetchedTrackIds.clear()
         simpleCache.keys.toList().forEach { key ->
             runCatching { simpleCache.removeResource(key) }
         }
@@ -113,5 +130,6 @@ class AudioCacheProvider @Inject constructor(
     private companion object {
         const val MAX_CACHE_BYTES = 256L * 1024L * 1024L
         const val DEFAULT_PREFETCH_BYTES = 1_250_000L
+        const val MIN_CACHE_HIT_BYTES = 32L * 1024L
     }
 }

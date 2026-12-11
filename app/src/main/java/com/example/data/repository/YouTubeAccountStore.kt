@@ -13,6 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -42,6 +45,9 @@ class YouTubeAccountStore @Inject constructor(
 
     @Volatile
     private var cachedAutoSyncEnabled: Boolean = true
+
+    private val _sessionExpiredMessage = MutableStateFlow<String?>(null)
+    val sessionExpiredMessage: StateFlow<String?> = _sessionExpiredMessage.asStateFlow()
 
     val accounts: Flow<List<YouTubeAccount>> = context.youtubeAccountDataStore.data.map { prefs ->
         decodeAccounts(prefs[KEY_ACCOUNTS_JSON])
@@ -87,6 +93,16 @@ class YouTubeAccountStore @Inject constructor(
 
     fun isAutoSyncEnabledSnapshot(): Boolean = cachedAutoSyncEnabled
 
+    fun markSessionExpired(message: String) {
+        _sessionExpiredMessage.value = message.ifBlank {
+            "Сессия YouTube истекла. Войдите в аккаунт заново."
+        }
+    }
+
+    fun clearSessionExpired() {
+        _sessionExpiredMessage.value = null
+    }
+
     suspend fun getAllAccountsSnapshot(): List<YouTubeAccount> = accounts.first()
 
     suspend fun upsertAndActivateAccount(account: YouTubeAccount) {
@@ -102,6 +118,7 @@ class YouTubeAccountStore @Inject constructor(
             prefs[KEY_ACTIVE_ACCOUNT_ID] = account.id
             cachedActiveAccount = account
         }
+        clearSessionExpired()
     }
 
     suspend fun updateAccountStats(
@@ -156,6 +173,7 @@ class YouTubeAccountStore @Inject constructor(
                 }
             }
         }
+        clearSessionExpired()
         return isEmptyAfterRemoval
     }
 
@@ -165,6 +183,7 @@ class YouTubeAccountStore @Inject constructor(
             prefs.remove(KEY_ACTIVE_ACCOUNT_ID)
             cachedActiveAccount = null
         }
+        clearSessionExpired()
     }
 
     suspend fun setAutoSyncEnabled(enabled: Boolean) {

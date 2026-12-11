@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.remote.YouTubeAuthExpiredException
 import com.example.data.remote.YouTubeMusicAccountApi
 import com.example.domain.model.AccountSyncState
 import com.example.domain.model.AccountSyncSummary
@@ -41,6 +42,7 @@ class YouTubeAccountRepositoryImpl @Inject constructor(
     override val activeAccount: Flow<YouTubeAccount?> = accountStore.activeAccount
     override val autoSyncEnabled: Flow<Boolean> = accountStore.autoSyncEnabled
     override val syncState: StateFlow<AccountSyncState> = _syncState.asStateFlow()
+    override val sessionExpiredMessage: StateFlow<String?> = accountStore.sessionExpiredMessage
 
     override suspend fun signInWithSession(
         cookieHeader: String,
@@ -126,7 +128,11 @@ class YouTubeAccountRepositoryImpl @Inject constructor(
                 visitorData = active.visitorData,
                 dataSyncId = active.dataSyncId,
                 authUserIndex = active.authUserIndex
-            ).map { profile ->
+            ).onFailure { err ->
+                if (err is YouTubeAuthExpiredException) {
+                    accountStore.markSessionExpired(err.message ?: "Сессия YouTube истекла")
+                }
+            }.map { profile ->
                 val updated = active.copy(
                     name = profile.name,
                     handle = profile.handle,
@@ -185,6 +191,9 @@ class YouTubeAccountRepositoryImpl @Inject constructor(
                     _syncState.value = AccountSyncState.Idle
                     throw e
                 } catch (e: Exception) {
+                    if (e is YouTubeAuthExpiredException) {
+                        accountStore.markSessionExpired(e.message ?: "Сессия YouTube истекла")
+                    }
                     val msg = e.localizedMessage ?: "Ошибка синхронизации с YouTube"
                     _syncState.value = AccountSyncState.Error(msg)
                     Result.failure(e)
@@ -271,6 +280,9 @@ class YouTubeAccountRepositoryImpl @Inject constructor(
                     _syncState.value = AccountSyncState.Idle
                     throw e
                 } catch (e: Exception) {
+                    if (e is YouTubeAuthExpiredException) {
+                        accountStore.markSessionExpired(e.message ?: "Сессия YouTube истекла")
+                    }
                     val msg = e.localizedMessage ?: "Не удалось объединить аккаунты"
                     _syncState.value = AccountSyncState.Error(msg)
                     Result.failure(e)
@@ -280,6 +292,10 @@ class YouTubeAccountRepositoryImpl @Inject constructor(
 
     override fun clearSyncState() {
         _syncState.value = AccountSyncState.Idle
+    }
+
+    override fun dismissSessionExpiredNotice() {
+        accountStore.clearSessionExpired()
     }
 
     private suspend fun pullAccountIntoLocal(

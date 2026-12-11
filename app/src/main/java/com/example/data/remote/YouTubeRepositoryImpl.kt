@@ -3,6 +3,7 @@ package com.example.data.remote
 import com.example.core.common.NetworkMonitor
 import com.example.data.repository.YouTubeAccountStore
 import com.example.domain.model.AudioQuality
+import com.example.domain.model.StreamCandidate
 import com.example.domain.model.Track
 import com.example.domain.model.YouTubeArtistSummary
 import com.example.domain.model.YouTubePlaylistSummary
@@ -11,14 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
 import org.schabi.newpipe.extractor.Image
-import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
@@ -26,14 +21,11 @@ import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
-import org.schabi.newpipe.extractor.stream.AudioStream
-import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -48,14 +40,6 @@ class YouTubeRepositoryImpl @Inject constructor(
     constructor(okHttpClient: OkHttpClient) : this(okHttpClient, null, null, null)
 
     private val youtubeService = ServiceList.YouTube
-    private val fallbackHttpClient by lazy {
-        okHttpClient.newBuilder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .callTimeout(12, TimeUnit.SECONDS)
-            .build()
-    }
-
     private val searchTracksCache = TtlLruCache<String, List<Track>>(maxEntries = 30, ttlMs = SEARCH_CACHE_TTL_MS)
     private val searchPlaylistsCache = TtlLruCache<String, List<YouTubePlaylistSummary>>(maxEntries = 20, ttlMs = SEARCH_CACHE_TTL_MS)
     private val searchArtistsCache = TtlLruCache<String, List<YouTubeArtistSummary>>(maxEntries = 20, ttlMs = SEARCH_CACHE_TTL_MS)
@@ -63,8 +47,18 @@ class YouTubeRepositoryImpl @Inject constructor(
     private val playlistCache = TtlLruCache<String, Pair<String, List<Track>>>(maxEntries = 20, ttlMs = SEARCH_CACHE_TTL_MS)
     private val artistTracksCache = TtlLruCache<String, List<Track>>(maxEntries = 20, ttlMs = SEARCH_CACHE_TTL_MS)
     private val relatedTracksCache = TtlLruCache<String, List<Track>>(maxEntries = 32, ttlMs = RELATED_CACHE_TTL_MS)
-    private val streamUrlCache = TtlLruCache<String, String>(maxEntries = 64, ttlMs = STREAM_URL_TTL_MS)
-    private val inFlightStreams = ConcurrentHashMap<String, CompletableDeferred<Result<String>>>()
+    private val streamCandidatesCache = TtlLruCache<String, List<StreamCandidate>>(maxEntries = 64, ttlMs = STREAM_URL_TTL_MS)
+    private val inFlightStreams = ConcurrentHashMap<String, CompletableDeferred<Result<List<StreamCandidate>>>>()
+
+    private val streamResolver by lazy {
+        YouTubeStreamResolver(
+            okHttpClient = okHttpClient,
+            accountStore = accountStore,
+            youTubeMusicAccountApi = youTubeMusicAccountApi,
+            trackMapper = { it.toTrackOrNull() },
+            onRelatedDiscovered = { vid, related -> relatedTracksCache.put(vid, related) }
+        )
+    }
 
     private fun isOffline(): Boolean = networkMonitor?.isOnline?.value == false
 
@@ -243,7 +237,17 @@ class YouTubeRepositoryImpl @Inject constructor(
         videoId: String,
         audioQuality: AudioQuality,
         forceRefresh: Boolean
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = getAudioStreamCandidates(videoId, audioQuality, forceRefresh)
+        .mapCatching { candidates ->
+            candidates.firstOrNull()?.url
+                ?: throw IllegalStateException("Не удалось найти доступный аудиопоток")
+        }
+
+    override suspend fun getAudioStreamCandidates(
+        videoId: String,
+        audioQuality: AudioQuality,
+        forceRefresh: Boolean
+    ): Result<List<StreamCandidate>> = withContext(Dispatchers.IO) {
         val cleanId = extractVideoId(videoId)
         if (cleanId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Некорректный ID трека"))
@@ -251,11 +255,13 @@ class YouTubeRepositoryImpl @Inject constructor(
 
         val cacheKey = "$cleanId:${audioQuality.name}"
         if (forceRefresh) {
-            streamUrlCache.remove(cacheKey)
+            streamCandidatesCache.remove(cacheKey)
         } else {
-            streamUrlCache.get(cacheKey)?.let { cachedUrl ->
-                return@withContext Result.success(cachedUrl)
-            }
+            streamCandidatesCache.get(cacheKey)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { cachedCandidates ->
+                    return@withContext Result.success(cachedCandidates)
+                }
         }
 
         if (isOffline()) {
@@ -264,23 +270,26 @@ class YouTubeRepositoryImpl @Inject constructor(
             )
         }
 
-        // Deduplicate concurrent stream resolutions for the same videoId + quality
-        val newDeferred = CompletableDeferred<Result<String>>()
+        val newDeferred = CompletableDeferred<Result<List<StreamCandidate>>>()
         val existingDeferred = inFlightStreams.putIfAbsent(cacheKey, newDeferred)
         if (existingDeferred != null) {
             return@withContext existingDeferred.await()
         }
 
         try {
-            val resolved = resolveAudioStreamInternal(cleanId, audioQuality)
-            resolved.onSuccess { url -> streamUrlCache.put(cacheKey, url) }
+            val resolved = streamResolver.resolveCandidates(cleanId, audioQuality)
+            resolved.onSuccess { candidates ->
+                if (candidates.isNotEmpty()) {
+                    streamCandidatesCache.put(cacheKey, candidates)
+                }
+            }
             newDeferred.complete(resolved)
             resolved
         } catch (e: CancellationException) {
             newDeferred.cancel(e)
             throw e
         } catch (e: Exception) {
-            val failure = Result.failure<String>(e)
+            val failure = Result.failure<List<StreamCandidate>>(e)
             newDeferred.complete(failure)
             failure
         } finally {
@@ -288,74 +297,20 @@ class YouTubeRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun resolveAudioStreamInternal(
-        cleanId: String,
-        audioQuality: AudioQuality
-    ): Result<String> {
-        var primaryError: Exception? = null
-
-        // 1. Primary: NewPipeExtractor direct extraction (also opportunistically caches related tracks)
-        try {
-            val watchUrl = "https://www.youtube.com/watch?v=$cleanId"
-            val streamInfo = StreamInfo.getInfo(youtubeService, watchUrl)
-            val related = streamInfo.relatedItems
-                .orEmpty()
-                .filterIsInstance<StreamInfoItem>()
-                .filter {
-                    it.streamType == StreamType.VIDEO_STREAM ||
-                        it.streamType == StreamType.AUDIO_STREAM
-                }
-                .mapNotNull { it.toTrackOrNull() }
-                .distinctBy { it.id }
-            if (related.isNotEmpty()) {
-                relatedTracksCache.put(cleanId, related)
+    override fun reportFailedStreamUrl(videoId: String, url: String) {
+        val cleanId = extractVideoId(videoId)
+        val trimmedUrl = url.trim()
+        if (cleanId.isBlank() || trimmedUrl.isBlank()) return
+        AudioQuality.entries.forEach { quality ->
+            val key = "$cleanId:${quality.name}"
+            val current = streamCandidatesCache.get(key) ?: return@forEach
+            val filtered = current.filterNot { it.url == trimmedUrl }
+            if (filtered.isEmpty()) {
+                streamCandidatesCache.remove(key)
+            } else if (filtered.size != current.size) {
+                streamCandidatesCache.put(key, filtered)
             }
-            val bestAudioStream = selectBestAudioStream(streamInfo.audioStreams.orEmpty(), audioQuality)
-            if (bestAudioStream != null) {
-                return Result.success(bestAudioStream.content)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            primaryError = e
         }
-
-        // 2. Fallback: Authenticated user session (if signed in to YouTube)
-        val activeAccount = accountStore?.getActiveAccountSnapshot()
-        if (activeAccount != null && youTubeMusicAccountApi != null) {
-            youTubeMusicAccountApi
-                .resolveAuthenticatedStreamUrl(activeAccount, cleanId, audioQuality)
-                ?.takeIf { it.startsWith("https://", ignoreCase = true) }
-                ?.let { url ->
-                    return Result.success(url)
-                }
-        }
-
-        // 3. Fallback: Direct InnerTube alternative client profiles
-        fetchViaInnerTubeClients(cleanId, audioQuality)?.let { url ->
-            return Result.success(url)
-        }
-
-        // 4. Fallback: Public Piped / Invidious audio endpoints
-        fetchViaPipedInstances(cleanId, audioQuality)?.let { url ->
-            return Result.success(url)
-        }
-        fetchViaInvidiousInstances(cleanId, audioQuality)?.let { url ->
-            return Result.success(url)
-        }
-
-        val rawMessage = primaryError?.message.orEmpty()
-        val friendlyError = if (
-            rawMessage.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-            rawMessage.contains("not a bot", ignoreCase = true)
-        ) {
-            IllegalStateException(
-                "YouTube ограничил анонимное воспроизведение для этого IP. Попробуйте сменить сеть (Wi-Fi / мобильные данные), войти в аккаунт или включить скачанный трек."
-            )
-        } else {
-            primaryError ?: IllegalStateException("Не удалось найти доступный аудиопоток")
-        }
-        return Result.failure(friendlyError)
     }
 
     override suspend fun getRelatedTracks(videoId: String): Result<List<Track>> =
@@ -438,179 +393,7 @@ class YouTubeRepositoryImpl @Inject constructor(
             }
         }
 
-    private fun fetchViaInnerTubeClients(videoId: String, audioQuality: AudioQuality): String? {
-        val clients = listOf(
-            InnerTubeClient(
-                clientName = "ANDROID_VR",
-                clientVersion = "1.60.19",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                osName = "Android",
-                osVersion = "12L"
-            ),
-            InnerTubeClient(
-                clientName = "IOS",
-                clientVersion = "20.10.4",
-                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                osName = "iOS",
-                osVersion = "18.3.2"
-            )
-        )
 
-        for (client in clients) {
-            val resolved = runCatching {
-                val bodyJson = JSONObject().apply {
-                    put("videoId", videoId)
-                    put(
-                        "context",
-                        JSONObject().put(
-                            "client",
-                            JSONObject().apply {
-                                put("clientName", client.clientName)
-                                put("clientVersion", client.clientVersion)
-                                put("osName", client.osName)
-                                put("osVersion", client.osVersion)
-                                put("hl", "en")
-                                put("gl", "US")
-                            }
-                        )
-                    )
-                    put("contentCheckOk", true)
-                    put("racyCheckOk", true)
-                }.toString()
-
-                val request = Request.Builder()
-                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-                    .header("User-Agent", client.userAgent)
-                    .header("Content-Type", "application/json")
-                    .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
-
-                fallbackHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val raw = response.body?.string().orEmpty()
-                    if (raw.isBlank()) return@use null
-                    val json = JSONObject(raw)
-                    val playability = json.optJSONObject("playabilityStatus")?.optString("status")
-                    if (playability != "OK") return@use null
-                    val adaptive = json.optJSONObject("streamingData")
-                        ?.optJSONArray("adaptiveFormats") ?: return@use null
-                    pickBestJsonAudioUrl(adaptive, "mimeType", audioQuality)
-                }
-            }.getOrNull()
-
-            if (!resolved.isNullOrBlank()) return resolved
-        }
-        return null
-    }
-
-    private fun fetchViaPipedInstances(videoId: String, audioQuality: AudioQuality): String? {
-        for (baseUrl in PIPED_INSTANCES) {
-            val url = runCatching {
-                val request = Request.Builder()
-                    .url("$baseUrl/streams/$videoId")
-                    .header("Accept", "application/json")
-                    .build()
-
-                fallbackHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val raw = response.body?.string().orEmpty()
-                    if (raw.isBlank()) return@use null
-                    val json = JSONObject(raw)
-                    val audioStreams = json.optJSONArray("audioStreams") ?: return@use null
-                    pickBestJsonAudioUrl(audioStreams, "mimeType", audioQuality, requireAudioPrefix = false)
-                }
-            }.getOrNull()
-
-            if (!url.isNullOrBlank()) return url
-        }
-        return null
-    }
-
-    private fun fetchViaInvidiousInstances(videoId: String, audioQuality: AudioQuality): String? {
-        for (baseUrl in INVIDIOUS_INSTANCES) {
-            val url = runCatching {
-                val request = Request.Builder()
-                    .url("$baseUrl/api/v1/videos/$videoId")
-                    .header("Accept", "application/json")
-                    .build()
-
-                fallbackHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val raw = response.body?.string().orEmpty()
-                    if (raw.isBlank()) return@use null
-                    val json = JSONObject(raw)
-                    val adaptive = json.optJSONArray("adaptiveFormats") ?: return@use null
-                    pickBestJsonAudioUrl(adaptive, "type", audioQuality)
-                }
-            }.getOrNull()
-
-            if (!url.isNullOrBlank()) return url
-        }
-        return null
-    }
-
-    private fun pickBestJsonAudioUrl(
-        array: JSONArray,
-        mimeKey: String,
-        audioQuality: AudioQuality,
-        requireAudioPrefix: Boolean = true
-    ): String? {
-        val candidates = mutableListOf<Triple<String, String, Long>>()
-        for (i in 0 until array.length()) {
-            val item = array.optJSONObject(i) ?: continue
-            val mime = item.optString(mimeKey)
-            val url = item.optString("url").trim()
-            if (!url.startsWith("https://", ignoreCase = true)) continue
-            if (requireAudioPrefix && !mime.startsWith("audio/")) continue
-            val bitrate = item.optLong("bitrate", item.optString("bitrate").toLongOrNull() ?: 0L)
-            candidates += Triple(url, mime, bitrate)
-        }
-        if (candidates.isEmpty()) return null
-
-        val maxBitrateBps = audioQuality.maxBitrateKbps.toLong() * 1000L
-        val filtered = candidates.filter { it.third <= maxBitrateBps }.ifEmpty { candidates }
-        return filtered.maxByOrNull { (_, mime, bitrate) ->
-            val formatBonus = if (mime.contains("mp4", ignoreCase = true)) 1_000_000L else 0L
-            formatBonus + bitrate
-        }?.first
-    }
-
-    private fun selectBestAudioStream(
-        streams: List<AudioStream>,
-        audioQuality: AudioQuality
-    ): AudioStream? {
-        val validStreams = streams.filter { stream ->
-            stream.isUrl &&
-                stream.content.orEmpty().startsWith("https://", ignoreCase = true) &&
-                stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
-        }
-        val candidates = validStreams.ifEmpty {
-            streams.filter { it.isUrl && it.content.orEmpty().startsWith("https://", ignoreCase = true) }
-        }
-        if (candidates.isEmpty()) return null
-
-        val maxBitrateKbps = audioQuality.maxBitrateKbps
-        val qualityFiltered = candidates.filter {
-            val effectiveKbps = it.averageBitrate.takeIf { b -> b > 0 } ?: (it.bitrate / 1000)
-            effectiveKbps <= maxBitrateKbps
-        }.ifEmpty { candidates }
-
-        return qualityFiltered.maxWithOrNull(
-            compareBy<AudioStream>(
-                { formatPriority(it.format) },
-                { it.averageBitrate },
-                { it.bitrate }
-            )
-        )
-    }
-
-    private fun formatPriority(format: MediaFormat?): Int = when (format) {
-        MediaFormat.M4A -> 3
-        MediaFormat.WEBMA_OPUS -> 2
-        MediaFormat.WEBMA -> 1
-        MediaFormat.MP3 -> 1
-        else -> 0
-    }
 
     private fun StreamInfoItem.toTrackOrNull(): Track? {
         val videoId = extractVideoId(url.orEmpty())
@@ -695,31 +478,13 @@ class YouTubeRepositoryImpl @Inject constructor(
         }
     }
 
-    private data class InnerTubeClient(
-        val clientName: String,
-        val clientVersion: String,
-        val userAgent: String,
-        val osName: String,
-        val osVersion: String
-    )
-
     private companion object {
         const val MAX_PLAYLIST_PAGES = 4
         const val SEARCH_CACHE_TTL_MS = 5L * 60L * 1000L
         const val SUGGESTIONS_CACHE_TTL_MS = 10L * 60L * 1000L
         const val RELATED_CACHE_TTL_MS = 15L * 60L * 1000L
-        const val STREAM_URL_TTL_MS = 2L * 60L * 60L * 1000L
+        const val STREAM_URL_TTL_MS = 45L * 60L * 1000L
         val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         val VIDEO_URL_REGEX = Regex("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})")
-        val PIPED_INSTANCES = listOf(
-            "https://pipedapi.kavin.rocks",
-            "https://pipedapi.adminforge.de",
-            "https://api.piped.private.coffee"
-        )
-        val INVIDIOUS_INSTANCES = listOf(
-            "https://inv.nadeko.net",
-            "https://yewtu.be",
-            "https://invidious.nerdvpn.de"
-        )
     }
 }

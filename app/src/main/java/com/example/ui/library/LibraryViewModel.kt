@@ -9,12 +9,12 @@ import com.example.data.local.TrackDownloadManager
 import com.example.domain.model.PlaybackState
 import com.example.domain.model.Playlist
 import com.example.domain.model.Track
+import com.example.domain.model.TrackDownloadProgress
 import com.example.domain.repository.LibraryRepository
 import com.example.domain.repository.YouTubeRepository
 import com.example.playback.PlaybackManager
 import com.example.ui.navigation.SonoraRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +29,7 @@ data class LibraryUiState(
     val downloads: List<Track> = emptyList(),
     val downloadedIds: Set<String> = emptySet(),
     val downloadingIds: Set<String> = emptySet(),
+    val downloadProgress: Map<String, TrackDownloadProgress> = emptyMap(),
     val history: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val playbackState: PlaybackState = PlaybackState(),
@@ -47,12 +48,24 @@ class LibraryViewModel @Inject constructor(
     private val isImporting = MutableStateFlow(false)
     private val importError = MutableStateFlow<String?>(null)
 
-    val uiState: StateFlow<LibraryUiState> = combine(
-        libraryRepository.observeFavorites(),
-        libraryRepository.observeFavoriteIds(),
+    private val downloadSnapshotFlow = combine(
         libraryRepository.observeDownloadedTracks(),
         libraryRepository.observeDownloadedIds(),
         trackDownloadManager.downloadingIds,
+        trackDownloadManager.downloadProgress
+    ) { downloads, downloadedIds, downloadingIds, progress ->
+        DownloadSnapshot(
+            downloads = downloads,
+            downloadedIds = downloadedIds,
+            downloadingIds = downloadingIds,
+            downloadProgress = progress
+        )
+    }
+
+    val uiState: StateFlow<LibraryUiState> = combine(
+        libraryRepository.observeFavorites(),
+        libraryRepository.observeFavoriteIds(),
+        downloadSnapshotFlow,
         libraryRepository.observeHistory(),
         libraryRepository.observePlaylists(),
         playbackManager.playbackState,
@@ -60,22 +73,31 @@ class LibraryViewModel @Inject constructor(
         importError
     ) { values ->
         @Suppress("UNCHECKED_CAST")
+        val downloadSnap = values[2] as DownloadSnapshot
         LibraryUiState(
             favorites = values[0] as List<Track>,
             favoriteIds = values[1] as Set<String>,
-            downloads = values[2] as List<Track>,
-            downloadedIds = values[3] as Set<String>,
-            downloadingIds = values[4] as Set<String>,
-            history = values[5] as List<Track>,
-            playlists = values[6] as List<Playlist>,
-            playbackState = values[7] as PlaybackState,
-            isImportingPlaylist = values[8] as Boolean,
-            importError = values[9] as String?
+            downloads = downloadSnap.downloads,
+            downloadedIds = downloadSnap.downloadedIds,
+            downloadingIds = downloadSnap.downloadingIds,
+            downloadProgress = downloadSnap.downloadProgress,
+            history = values[3] as List<Track>,
+            playlists = values[4] as List<Playlist>,
+            playbackState = values[5] as PlaybackState,
+            isImportingPlaylist = values[6] as Boolean,
+            importError = values[7] as String?
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = LibraryUiState()
+    )
+
+    private data class DownloadSnapshot(
+        val downloads: List<Track>,
+        val downloadedIds: Set<String>,
+        val downloadingIds: Set<String>,
+        val downloadProgress: Map<String, TrackDownloadProgress>
     )
 
     fun playAll(tracks: List<Track>, shuffle: Boolean = false) {
@@ -109,17 +131,31 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun cancelDownload(trackId: String, onNotice: ((String) -> Unit)? = null) {
+        trackDownloadManager.cancelDownload(trackId)
+        onNotice?.invoke("Загрузка отменена")
+    }
+
     fun toggleDownload(track: Track, onNotice: (String) -> Unit) {
         viewModelScope.launch {
-            if (track.id in uiState.value.downloadedIds) {
-                trackDownloadManager.removeDownload(track.id)
-                onNotice("Офлайн-копия удалена")
-            } else {
-                onNotice("Загрузка «${track.title}»...")
-                trackDownloadManager.downloadTrack(track).onSuccess {
-                    onNotice("Сохранено для офлайн-прослушивания")
-                }.onFailure { err ->
-                    onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+            when (track.id) {
+                in uiState.value.downloadingIds -> {
+                    trackDownloadManager.cancelDownload(track.id)
+                    onNotice("Загрузка отменена")
+                }
+                in uiState.value.downloadedIds -> {
+                    trackDownloadManager.removeDownload(track.id)
+                    onNotice("Офлайн-копия удалена")
+                }
+                else -> {
+                    onNotice("Добавлено в очередь загрузки: «${track.title}»")
+                    trackDownloadManager.downloadTrack(track).onSuccess {
+                        onNotice("Сохранено для офлайн-прослушивания")
+                    }.onFailure { err ->
+                        if (err !is kotlinx.coroutines.CancellationException) {
+                            onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+                        }
+                    }
                 }
             }
         }
@@ -195,6 +231,7 @@ data class PlaylistDetailUiState(
     val favoriteIds: Set<String> = emptySet(),
     val downloadedIds: Set<String> = emptySet(),
     val downloadingIds: Set<String> = emptySet(),
+    val downloadProgress: Map<String, TrackDownloadProgress> = emptyMap(),
     val isBatchDownloading: Boolean = false,
     val playbackState: PlaybackState = PlaybackState()
 )
@@ -209,32 +246,50 @@ class PlaylistDetailViewModel @Inject constructor(
 
     private val route = savedStateHandle.toRoute<SonoraRoute.PlaylistDetail>()
     private val playlistId = route.playlistId
-    private val isBatchDownloadingFlow = MutableStateFlow(false)
-    private var batchDownloadJob: Job? = null
+
+    private val downloadSignalsFlow = combine(
+        libraryRepository.observeDownloadedIds(),
+        trackDownloadManager.downloadingIds,
+        trackDownloadManager.downloadProgress,
+        trackDownloadManager.isBatchDownloading
+    ) { downloadedIds, downloadingIds, progress, isBatch ->
+        PlaylistDownloadSignals(
+            downloadedIds = downloadedIds,
+            downloadingIds = downloadingIds,
+            downloadProgress = progress,
+            isBatchDownloading = isBatch
+        )
+    }
 
     val uiState: StateFlow<PlaylistDetailUiState> = combine(
         libraryRepository.observePlaylistById(playlistId),
         libraryRepository.observePlaylistTracks(playlistId),
         libraryRepository.observeFavoriteIds(),
-        libraryRepository.observeDownloadedIds(),
-        trackDownloadManager.downloadingIds,
-        isBatchDownloadingFlow,
+        downloadSignalsFlow,
         playbackManager.playbackState
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
+    ) { playlist, tracks, favoriteIds, dl, playbackState ->
+        val playlistDownloading = tracks.any { it.id in dl.downloadingIds }
         PlaylistDetailUiState(
-            playlist = values[0] as Playlist?,
-            tracks = values[1] as List<Track>,
-            favoriteIds = values[2] as Set<String>,
-            downloadedIds = values[3] as Set<String>,
-            downloadingIds = values[4] as Set<String>,
-            isBatchDownloading = values[5] as Boolean,
-            playbackState = values[6] as PlaybackState
+            playlist = playlist,
+            tracks = tracks,
+            favoriteIds = favoriteIds,
+            downloadedIds = dl.downloadedIds,
+            downloadingIds = dl.downloadingIds,
+            downloadProgress = dl.downloadProgress,
+            isBatchDownloading = playlistDownloading || dl.isBatchDownloading,
+            playbackState = playbackState
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = PlaylistDetailUiState()
+    )
+
+    private data class PlaylistDownloadSignals(
+        val downloadedIds: Set<String>,
+        val downloadingIds: Set<String>,
+        val downloadProgress: Map<String, TrackDownloadProgress>,
+        val isBatchDownloading: Boolean
     )
 
     fun playAll(shuffle: Boolean = false) {
@@ -280,28 +335,32 @@ class PlaylistDetailViewModel @Inject constructor(
     }
 
     fun downloadAllMissing(onNotice: (String) -> Unit) {
-        if (batchDownloadJob?.isActive == true) {
-            onNotice("Загрузка плейлиста уже выполняется")
-            return
-        }
         val state = uiState.value
-        val pending = state.tracks.filterNot { it.id in state.downloadedIds }
+        val pending = state.tracks.filter { it.id !in state.downloadedIds && it.id !in state.downloadingIds }
         if (pending.isEmpty()) {
-            onNotice("Все треки уже сохранены офлайн")
+            val activeCount = state.tracks.count { it.id in state.downloadingIds }
+            onNotice(
+                if (activeCount > 0) "Загрузка плейлиста уже выполняется ($activeCount)"
+                else "Все треки уже сохранены офлайн"
+            )
             return
         }
-        batchDownloadJob = viewModelScope.launch {
-            isBatchDownloadingFlow.value = true
-            onNotice("Загрузка ${pending.size} треков для офлайн...")
-            var successCount = 0
-            pending.forEach { track ->
-                trackDownloadManager.downloadTrack(track).onSuccess {
-                    successCount++
-                }
-            }
-            isBatchDownloadingFlow.value = false
-            onNotice("Загружено $successCount из ${pending.size} треков")
+        val added = trackDownloadManager.enqueueBatch(pending)
+        if (added > 0) {
+            onNotice("Добавлено в фоновую очередь: $added треков")
         }
+    }
+
+    fun cancelAllDownloads(onNotice: (String) -> Unit) {
+        val activeIds = uiState.value.tracks
+            .map { it.id }
+            .filter { it in uiState.value.downloadingIds }
+        if (activeIds.isEmpty()) {
+            trackDownloadManager.cancelAllDownloads()
+        } else {
+            activeIds.forEach { trackDownloadManager.cancelDownload(it) }
+        }
+        onNotice("Загрузка отменена")
     }
 
     fun toggleFavorite(track: Track) {
@@ -310,17 +369,31 @@ class PlaylistDetailViewModel @Inject constructor(
         }
     }
 
+    fun cancelDownload(trackId: String, onNotice: ((String) -> Unit)? = null) {
+        trackDownloadManager.cancelDownload(trackId)
+        onNotice?.invoke("Загрузка отменена")
+    }
+
     fun toggleDownload(track: Track, onNotice: (String) -> Unit) {
         viewModelScope.launch {
-            if (track.id in uiState.value.downloadedIds) {
-                trackDownloadManager.removeDownload(track.id)
-                onNotice("Офлайн-копия удалена")
-            } else {
-                onNotice("Загрузка «${track.title}»...")
-                trackDownloadManager.downloadTrack(track).onSuccess {
-                    onNotice("Сохранено для офлайн-прослушивания")
-                }.onFailure { err ->
-                    onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+            when (track.id) {
+                in uiState.value.downloadingIds -> {
+                    trackDownloadManager.cancelDownload(track.id)
+                    onNotice("Загрузка отменена")
+                }
+                in uiState.value.downloadedIds -> {
+                    trackDownloadManager.removeDownload(track.id)
+                    onNotice("Офлайн-копия удалена")
+                }
+                else -> {
+                    onNotice("Добавлено в очередь загрузки: «${track.title}»")
+                    trackDownloadManager.downloadTrack(track).onSuccess {
+                        onNotice("Сохранено для офлайн-прослушивания")
+                    }.onFailure { err ->
+                        if (err !is kotlinx.coroutines.CancellationException) {
+                            onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+                        }
+                    }
                 }
             }
         }

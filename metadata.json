@@ -1,6 +1,6 @@
 {
-  "name": "Remix Remix Sonora",
-  "description": "Personal music streaming app with YouTube audio playback, background Media3 service, and local Room library.",
+  "name": "Sonora",
+  "description": "Personal music streaming app with YouTube audio playback, background Media3 service, offline downloads, and local Room library.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
@@ -54,11 +55,13 @@ fun TrackRowItem(
     isFavorite: Boolean,
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false,
+    downloadProgress: Float? = null,
     onPlayClick: () -> Unit,
     onFavoriteClick: () -> Unit,
     onPlayNextClick: (() -> Unit)? = null,
     onStartRadioClick: (() -> Unit)? = null,
     onDownloadClick: (() -> Unit)? = null,
+    onCancelDownloadClick: (() -> Unit)? = null,
     onAddToPlaylistClick: (() -> Unit)? = null,
     onRemoveFromPlaylistClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -67,6 +70,7 @@ fun TrackRowItem(
     val hasMenuActions = onPlayNextClick != null ||
         onStartRadioClick != null ||
         onDownloadClick != null ||
+        (isDownloading && onCancelDownloadClick != null) ||
         onAddToPlaylistClick != null ||
         onRemoveFromPlaylistClick != null
 
@@ -176,7 +180,16 @@ fun TrackRowItem(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (track.durationSeconds > 0L) {
+                    if (isDownloading) {
+                        val percentLabel = downloadProgress
+                            ?.takeIf { it > 0f }
+                            ?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
+                        Text(
+                            text = if (percentLabel != null) "Загрузка $percentLabel" else "В очереди...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (track.durationSeconds > 0L) {
                         Text(
                             text = "• ${DurationFormatter.formatSeconds(track.durationSeconds)}",
                             style = MaterialTheme.typography.labelSmall,
@@ -191,11 +204,36 @@ fun TrackRowItem(
                     modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    if (downloadProgress != null && downloadProgress > 0f) {
+                        CircularProgressIndicator(
+                            progress = { downloadProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (onCancelDownloadClick != null) {
+                        IconButton(
+                            onClick = onCancelDownloadClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("cancel_download_${track.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Отменить загрузку",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -273,7 +311,18 @@ fun TrackRowItem(
                                 }
                             )
                         }
-                        if (onDownloadClick != null) {
+                        if (isDownloading && onCancelDownloadClick != null) {
+                            DropdownMenuItem(
+                                text = { Text("Отменить загрузку") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Close, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onCancelDownloadClick()
+                                }
+                            )
+                        } else if (onDownloadClick != null) {
                             DropdownMenuItem(
                                 text = {
                                     Text(if (isDownloaded) "Удалить офлайн-копию" else "Скачать офлайн")

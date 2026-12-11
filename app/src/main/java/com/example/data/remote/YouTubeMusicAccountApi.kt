@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import com.example.domain.model.AudioQuality
+import com.example.domain.model.StreamCandidate
 import com.example.domain.model.Track
 import com.example.domain.model.YouTubeAccount
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,11 @@ data class YouTubeProfileInfo(
     val email: String,
     val avatarUrl: String
 )
+
+class YouTubeAuthExpiredException(
+    val code: Int,
+    message: String = "Сессия YouTube истекла. Войдите в аккаунт заново."
+) : IOException(message)
 
 @Singleton
 class YouTubeMusicAccountApi @Inject constructor(
@@ -274,7 +280,15 @@ class YouTubeMusicAccountApi @Inject constructor(
         account: YouTubeAccount,
         videoId: String,
         audioQuality: AudioQuality
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = resolveAuthenticatedStreamCandidates(account, videoId, audioQuality)
+        .firstOrNull()
+        ?.url
+
+    suspend fun resolveAuthenticatedStreamCandidates(
+        account: YouTubeAccount,
+        videoId: String,
+        audioQuality: AudioQuality
+    ): List<StreamCandidate> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
                 put("videoId", videoId)
@@ -291,11 +305,11 @@ class YouTubeMusicAccountApi @Inject constructor(
                 useWebClient = true
             )
             val status = json.optJSONObject("playabilityStatus")?.optNonNullString("status")
-            if (status != "OK") return@runCatching null
+            if (status != "OK") return@runCatching emptyList()
             val adaptive = json.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
-                ?: return@runCatching null
-            pickBestAudioUrl(adaptive, audioQuality)
-        }.getOrNull()
+                ?: return@runCatching emptyList()
+            collectAudioCandidates(adaptive, audioQuality)
+        }.getOrDefault(emptyList())
     }
 
     private fun addTracksToPlaylistInternal(
@@ -480,7 +494,7 @@ class YouTubeMusicAccountApi @Inject constructor(
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 if (response.code == 401 || response.code == 403) {
-                    throw HttpStatusException(
+                    throw YouTubeAuthExpiredException(
                         response.code,
                         "Сессия YouTube истекла или отклонена (HTTP ${response.code}). Войдите заново."
                     )
@@ -496,29 +510,52 @@ class YouTubeMusicAccountApi @Inject constructor(
                 throw HttpStatusException(response.code, msg)
             }
             if (raw.isBlank()) return JSONObject()
-            return JSONObject(raw)
+            val parsed = JSONObject(raw)
+            val apiError = parsed.optJSONObject("error")
+            if (apiError != null) {
+                val errCode = apiError.optInt("code", 0)
+                val errStatus = apiError.optNonNullString("status")
+                if (errCode == 401 || errCode == 403 ||
+                    errStatus.equals("UNAUTHENTICATED", ignoreCase = true) ||
+                    errStatus.equals("PERMISSION_DENIED", ignoreCase = true)
+                ) {
+                    throw YouTubeAuthExpiredException(
+                        if (errCode > 0) errCode else 401,
+                        "Сессия YouTube истекла ($errStatus). Войдите в аккаунт заново."
+                    )
+                }
+            }
+            return parsed
         }
     }
 
     private class HttpStatusException(val code: Int, message: String) : IOException(message)
 
-    private fun pickBestAudioUrl(array: JSONArray, audioQuality: AudioQuality): String? {
-        val candidates = mutableListOf<Triple<String, String, Long>>()
+    private fun collectAudioCandidates(array: JSONArray, audioQuality: AudioQuality): List<StreamCandidate> {
+        val candidates = mutableListOf<StreamCandidate>()
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
             val mime = item.optNonNullString("mimeType")
             val url = item.optNonNullString("url")
             if (!url.startsWith("https://", ignoreCase = true) || !mime.startsWith("audio/")) continue
             val bitrate = item.optLong("bitrate", 0L)
-            candidates += Triple(url, mime, bitrate)
+            candidates += StreamCandidate(
+                url = url,
+                mimeType = mime,
+                bitrateBps = bitrate,
+                source = "account"
+            )
         }
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty()) return emptyList()
         val maxBitrateBps = audioQuality.maxBitrateKbps.toLong() * 1000L
-        val filtered = candidates.filter { it.third <= maxBitrateBps }.ifEmpty { candidates }
-        return filtered.maxByOrNull { (_, mime, bitrate) ->
-            val formatBonus = if (mime.contains("mp4", ignoreCase = true)) 1_000_000L else 0L
-            formatBonus + bitrate
-        }?.first
+        val preferred = candidates.filter { it.bitrateBps <= maxBitrateBps }.ifEmpty { candidates }
+        return (preferred + candidates)
+            .distinctBy { it.url }
+            .sortedByDescending { c ->
+                val qualityFitBonus = if (c.bitrateBps <= maxBitrateBps) 10_000_000L else 0L
+                val formatBonus = if (c.mimeType.contains("mp4", ignoreCase = true)) 1_000_000L else 0L
+                qualityFitBonus + formatBonus + c.bitrateBps
+            }
     }
 
     companion object {

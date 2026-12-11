@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.local.dao.PlaylistDao
+import com.example.data.remote.YouTubeAuthExpiredException
 import com.example.data.remote.YouTubeMusicAccountApi
 import com.example.domain.model.Track
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +25,8 @@ class YouTubeWriteThroughSync @Inject constructor(
         syncScope.launch {
             runCatching {
                 api.setLikeStatus(account, trackId, isFavorite)
-            }
+                    .onFailure { handleAuthError(it) }
+            }.onFailure { handleAuthError(it) }
         }
     }
 
@@ -45,8 +47,8 @@ class YouTubeWriteThroughSync @Inject constructor(
                     videoIds = initialTracks.map { it.id }
                 ).onSuccess { remotePlaylistId ->
                     playlistDao.updateYoutubePlaylistId(localPlaylistId, remotePlaylistId)
-                }
-            }
+                }.onFailure { handleAuthError(it) }
+            }.onFailure { handleAuthError(it) }
         }
     }
 
@@ -58,8 +60,9 @@ class YouTubeWriteThroughSync @Inject constructor(
                 val remoteId = playlistDao.getYoutubePlaylistId(localPlaylistId)
                 if (!remoteId.isNullOrBlank()) {
                     api.addTracksToPlaylist(account, remoteId, listOf(track.id))
+                        .onFailure { handleAuthError(it) }
                 }
-            }
+            }.onFailure { handleAuthError(it) }
         }
     }
 
@@ -71,8 +74,17 @@ class YouTubeWriteThroughSync @Inject constructor(
                 val remoteId = playlistDao.getYoutubePlaylistId(localPlaylistId)
                 if (!remoteId.isNullOrBlank()) {
                     api.removeTrackFromPlaylist(account, remoteId, trackId)
+                        .onFailure { handleAuthError(it) }
                 }
-            }
+            }.onFailure { handleAuthError(it) }
+        }
+    }
+
+    private fun handleAuthError(error: Throwable?) {
+        if (error is YouTubeAuthExpiredException) {
+            accountStore.markSessionExpired(
+                error.message ?: "Сессия YouTube истекла. Войдите в аккаунт заново."
+            )
         }
     }
 }

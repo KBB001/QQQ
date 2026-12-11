@@ -72,8 +72,8 @@ class SonoraEqualizerManager @Inject constructor(
         }
     }
 
-    fun attachToSession(audioSessionId: Int) {
-        if (audioSessionId <= 0 || audioSessionId == currentSessionId) return
+    fun attachToSession(audioSessionId: Int, forceReattach: Boolean = false) {
+        if (audioSessionId <= 0 || (!forceReattach && audioSessionId == currentSessionId)) return
         release()
         currentSessionId = audioSessionId
 

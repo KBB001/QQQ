@@ -10,6 +10,7 @@ import com.example.domain.model.PlaybackState
 import com.example.domain.model.Playlist
 import com.example.domain.model.SearchFilter
 import com.example.domain.model.Track
+import com.example.domain.model.TrackDownloadProgress
 import com.example.domain.model.YouTubeArtistSummary
 import com.example.domain.model.YouTubePlaylistSummary
 import com.example.domain.repository.LibraryRepository
@@ -66,6 +67,7 @@ data class SearchUiState(
     val favoriteIds: Set<String> = emptySet(),
     val downloadedIds: Set<String> = emptySet(),
     val downloadingIds: Set<String> = emptySet(),
+    val downloadProgress: Map<String, TrackDownloadProgress> = emptyMap(),
     val playlists: List<Playlist> = emptyList(),
     val playbackState: PlaybackState = PlaybackState(),
     val isOnline: Boolean = true
@@ -169,15 +171,18 @@ class SearchViewModel @Inject constructor(
         libraryRepository.observeFavoriteIds(),
         libraryRepository.observeDownloadedIds(),
         trackDownloadManager.downloadingIds,
+        trackDownloadManager.downloadProgress,
         libraryRepository.observePlaylists(),
         playbackManager.playbackState
-    ) { favoriteIds, downloadedIds, downloadingIds, playlists, playbackState ->
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
         LibrarySignals(
-            favoriteIds = favoriteIds,
-            downloadedIds = downloadedIds,
-            downloadingIds = downloadingIds,
-            playlists = playlists,
-            playbackState = playbackState
+            favoriteIds = values[0] as Set<String>,
+            downloadedIds = values[1] as Set<String>,
+            downloadingIds = values[2] as Set<String>,
+            downloadProgress = values[3] as Map<String, TrackDownloadProgress>,
+            playlists = values[4] as List<Playlist>,
+            playbackState = values[5] as PlaybackState
         )
     }
 
@@ -216,6 +221,7 @@ class SearchViewModel @Inject constructor(
             favoriteIds = signals.favoriteIds,
             downloadedIds = signals.downloadedIds,
             downloadingIds = signals.downloadingIds,
+            downloadProgress = signals.downloadProgress,
             playlists = signals.playlists,
             playbackState = signals.playbackState,
             isOnline = isOnline
@@ -254,11 +260,14 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    fun submitSearch(overrideQuery: String? = null) {
+    fun submitSearch(overrideQuery: String? = null, autoPlayTopResult: Boolean = false) {
         val target = (overrideQuery ?: queryFlow.value).trim()
         suppressSuggestionsFlow.value = true
         if (overrideQuery != null) {
             queryFlow.value = target
+        }
+        if (autoPlayTopResult && filterFlow.value != SearchFilter.TRACKS) {
+            filterFlow.value = SearchFilter.TRACKS
         }
         if (target.isEmpty()) return
 
@@ -266,6 +275,14 @@ class SearchViewModel @Inject constructor(
         previousResultsStackFlow.value = emptyList()
 
         if (!networkMonitor.isOnline.value) {
+            if (autoPlayTopResult) {
+                val localHits = uiState.value.localMatches
+                if (localHits.isNotEmpty()) {
+                    playbackManager.playTrack(localHits.first(), localHits)
+                    resultsFlow.value = SearchResultsState.Tracks(items = localHits)
+                    return
+                }
+            }
             resultsFlow.value = SearchResultsState.Error(
                 message = "Нет подключения к интернету. Проверьте Wi-Fi или мобильную сеть и попробуйте снова.",
                 isNetworkError = true
@@ -287,6 +304,9 @@ class SearchViewModel @Inject constructor(
                             playlistTitle = title,
                             headerSubtitle = "Плейлист YouTube"
                         )
+                        if (autoPlayTopResult && tracks.isNotEmpty()) {
+                            playbackManager.playTrack(tracks.first(), tracks)
+                        }
                     },
                     onFailure = { error ->
                         resultsFlow.value = toErrorState(error, "Не удалось загрузить плейлист YouTube")
@@ -296,7 +316,12 @@ class SearchViewModel @Inject constructor(
                 when (filterFlow.value) {
                     SearchFilter.TRACKS -> {
                         youTubeRepository.searchTracks(target).fold(
-                            onSuccess = { resultsFlow.value = SearchResultsState.Tracks(it) },
+                            onSuccess = { tracks ->
+                                resultsFlow.value = SearchResultsState.Tracks(tracks)
+                                if (autoPlayTopResult && tracks.isNotEmpty()) {
+                                    playbackManager.playTrack(tracks.first(), tracks)
+                                }
+                            },
                             onFailure = { err ->
                                 resultsFlow.value = toErrorState(err, "Ошибка поиска треков.")
                             }
@@ -442,17 +467,31 @@ class SearchViewModel @Inject constructor(
         viewModelScope.launch { libraryRepository.toggleFavorite(track) }
     }
 
+    fun cancelDownload(trackId: String, onNotice: ((String) -> Unit)? = null) {
+        trackDownloadManager.cancelDownload(trackId)
+        onNotice?.invoke("Загрузка отменена")
+    }
+
     fun toggleDownload(track: Track, onNotice: (String) -> Unit) {
         viewModelScope.launch {
-            if (track.id in uiState.value.downloadedIds) {
-                trackDownloadManager.removeDownload(track.id)
-                onNotice("Офлайн-копия удалена")
-            } else {
-                onNotice("Загрузка «${track.title}»...")
-                trackDownloadManager.downloadTrack(track).onSuccess {
-                    onNotice("Сохранено для офлайн-прослушивания")
-                }.onFailure { err ->
-                    onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+            when (track.id) {
+                in uiState.value.downloadingIds -> {
+                    trackDownloadManager.cancelDownload(track.id)
+                    onNotice("Загрузка отменена")
+                }
+                in uiState.value.downloadedIds -> {
+                    trackDownloadManager.removeDownload(track.id)
+                    onNotice("Офлайн-копия удалена")
+                }
+                else -> {
+                    onNotice("Добавлено в очередь загрузки: «${track.title}»")
+                    trackDownloadManager.downloadTrack(track).onSuccess {
+                        onNotice("Сохранено для офлайн-прослушивания")
+                    }.onFailure { err ->
+                        if (err !is kotlinx.coroutines.CancellationException) {
+                            onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+                        }
+                    }
                 }
             }
         }
@@ -504,6 +543,7 @@ class SearchViewModel @Inject constructor(
         val favoriteIds: Set<String>,
         val downloadedIds: Set<String>,
         val downloadingIds: Set<String>,
+        val downloadProgress: Map<String, TrackDownloadProgress>,
         val playlists: List<Playlist>,
         val playbackState: PlaybackState
     )

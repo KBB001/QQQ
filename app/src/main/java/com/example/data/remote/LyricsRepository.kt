@@ -10,49 +10,88 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 @Singleton
 class LyricsRepository @Inject constructor(
     private val okHttpClient: OkHttpClient
 ) {
+    private val lyricsCache = ConcurrentHashMap<String, LyricsResult>()
+
     suspend fun fetchLyrics(
         title: String,
         artist: String,
-        durationSeconds: Long
+        durationSeconds: Long,
+        overrideArtist: String? = null,
+        overrideTitle: String? = null
     ): Result<LyricsResult> = withContext(Dispatchers.IO) {
         try {
-            val cleanTitle = cleanTrackQuery(title)
-            val cleanArtist = cleanArtistQuery(artist)
-            if (cleanTitle.isBlank()) {
+            val isManualOverride = overrideTitle != null || overrideArtist != null
+            val (resolvedArtist, resolvedTitle) = if (isManualOverride) {
+                cleanArtistQuery(overrideArtist.orEmpty()) to cleanTrackQuery(overrideTitle ?: title)
+            } else {
+                resolveSearchArtistAndTitle(title, artist)
+            }
+
+            if (resolvedTitle.isBlank()) {
                 return@withContext Result.failure(NoSuchElementException("Текст песни не найден"))
             }
 
-            // 1. Exact lookup via LRCLIB /api/get
-            val getUrl = "https://lrclib.net/api/get".toHttpUrl().newBuilder()
-                .addQueryParameter("track_name", cleanTitle)
-                .addQueryParameter("artist_name", cleanArtist)
-                .apply {
-                    if (durationSeconds > 0) {
-                        addQueryParameter("duration", durationSeconds.toString())
-                    }
+            val cacheKey = "${resolvedArtist.lowercase()}|${resolvedTitle.lowercase()}"
+            if (!isManualOverride) {
+                lyricsCache[cacheKey]?.let { cached ->
+                    return@withContext Result.success(cached)
                 }
-                .build()
-
-            fetchJsonObject(getUrl.toString())?.let { json ->
-                parseLyricsJson(json)?.let { return@withContext Result.success(it) }
             }
 
-            // 2. Fallback search via LRCLIB /api/search
+            // 1. Exact lookup via LRCLIB /api/get
+            if (resolvedArtist.isNotBlank()) {
+                val getUrl = "https://lrclib.net/api/get".toHttpUrl().newBuilder()
+                    .addQueryParameter("track_name", resolvedTitle)
+                    .addQueryParameter("artist_name", resolvedArtist)
+                    .apply {
+                        if (durationSeconds > 0) {
+                            addQueryParameter("duration", durationSeconds.toString())
+                        }
+                    }
+                    .build()
+
+                fetchJsonObject(getUrl.toString())?.let { json ->
+                    parseLyricsJson(json)?.let { result ->
+                        cacheLyrics(cacheKey, result)
+                        return@withContext Result.success(result)
+                    }
+                }
+            }
+
+            // 2. Combined query search via LRCLIB /api/search
+            val primaryQuery = listOf(resolvedArtist, resolvedTitle)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
             val searchUrl = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
-                .addQueryParameter("q", "$cleanArtist $cleanTitle".trim())
+                .addQueryParameter("q", primaryQuery)
                 .build()
 
             fetchJsonArray(searchUrl.toString())?.let { array ->
-                for (i in 0 until minOf(array.length(), 5)) {
-                    val item = array.optJSONObject(i) ?: continue
-                    parseLyricsJson(item)?.let { return@withContext Result.success(it) }
+                pickBestSearchMatch(array, durationSeconds)?.let { result ->
+                    cacheLyrics(cacheKey, result)
+                    return@withContext Result.success(result)
+                }
+            }
+
+            // 3. Title-only fallback when channel/artist metadata didn't match LRCLIB index
+            if (resolvedArtist.isNotBlank()) {
+                val titleOnlyUrl = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
+                    .addQueryParameter("track_name", resolvedTitle)
+                    .build()
+                fetchJsonArray(titleOnlyUrl.toString())?.let { array ->
+                    pickBestSearchMatch(array, durationSeconds)?.let { result ->
+                        cacheLyrics(cacheKey, result)
+                        return@withContext Result.success(result)
+                    }
                 }
             }
 
@@ -62,6 +101,84 @@ class LyricsRepository @Inject constructor(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    internal fun resolveSearchArtistAndTitle(rawTitle: String, rawArtist: String): Pair<String, String> {
+        val cleanedTitle = cleanTrackQuery(rawTitle)
+        val cleanedArtist = cleanArtistQuery(rawArtist)
+
+        val separatorMatch = ARTIST_TITLE_SPLIT_REGEX.find(cleanedTitle)
+        if (separatorMatch != null) {
+            val splitIndex = separatorMatch.range.first
+            val leftPart = cleanArtistQuery(cleanedTitle.substring(0, splitIndex))
+            val rightPart = cleanTrackQuery(
+                cleanedTitle.substring(separatorMatch.range.last + 1)
+            )
+            if (leftPart.isNotBlank() && rightPart.isNotBlank()) {
+                val useSplit = cleanedArtist.isBlank() ||
+                    isGenericUploaderName(cleanedArtist) ||
+                    !leftPart.equals(cleanedArtist, ignoreCase = true)
+                if (useSplit) {
+                    return leftPart to rightPart
+                }
+                // Channel matches leftPart; still prefer cleaner rightPart as track title
+                return cleanedArtist to rightPart
+            }
+        }
+
+        val finalArtist = if (isGenericUploaderName(cleanedArtist)) "" else cleanedArtist
+        return finalArtist to cleanedTitle
+    }
+
+    private fun isGenericUploaderName(artist: String): Boolean {
+        val normalized = artist.trim().lowercase()
+        return normalized.isBlank() ||
+            normalized == "youtube artist" ||
+            normalized == "исполнитель youtube" ||
+            normalized == "неизвестный исполнитель" ||
+            normalized.contains("official channel") ||
+            normalized.contains("music channel") ||
+            normalized == "various artists"
+    }
+
+    private fun pickBestSearchMatch(array: JSONArray, durationSeconds: Long): LyricsResult? {
+        var bestResult: LyricsResult? = null
+        var bestScore = Int.MIN_VALUE
+        val limit = minOf(array.length(), 8)
+        for (i in 0 until limit) {
+            val item = array.optJSONObject(i) ?: continue
+            val parsed = parseLyricsJson(item) ?: continue
+            val itemDuration = item.optDouble("duration", -1.0).toLong()
+            val durationScore = if (durationSeconds > 0L && itemDuration > 0L) {
+                val diff = abs(durationSeconds - itemDuration)
+                when {
+                    diff <= 4L -> 40
+                    diff <= 12L -> 20
+                    diff <= 25L -> 0
+                    else -> -25
+                }
+            } else {
+                0
+            }
+            val syncBonus = if (parsed.isSynced) 15 else 0
+            val orderScore = (limit - i)
+            val totalScore = durationScore + syncBonus + orderScore
+            if (totalScore > bestScore) {
+                bestScore = totalScore
+                bestResult = parsed
+            }
+        }
+        return bestResult
+    }
+
+    private fun cacheLyrics(key: String, result: LyricsResult) {
+        if (lyricsCache.size >= MAX_CACHE_SIZE) {
+            val firstKey = lyricsCache.keys.firstOrNull()
+            if (firstKey != null) {
+                lyricsCache.remove(firstKey)
+            }
+        }
+        lyricsCache[key] = result
     }
 
     private fun fetchJsonObject(url: String): JSONObject? {
@@ -143,18 +260,26 @@ class LyricsRepository @Inject constructor(
         return parsed.sortedBy { it.timeMs }
     }
 
-    private fun cleanTrackQuery(rawTitle: String): String {
+    internal fun cleanTrackQuery(rawTitle: String): String {
         return rawTitle
-            .replace(Regex("""\s*\((?:official|lyrics|audio|video|hd|4k|visualizer)[^)]*\)""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s*\[(?:official|lyrics|audio|video|hd|4k|visualizer)[^]]*]""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\((?:official|lyrics|lyric|audio|video|hd|4k|visualizer|music\s+video|премьера)[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\[(?:official|lyrics|lyric|audio|video|hd|4k|visualizer|music\s+video)[^]]*]""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:ft\.?|feat\.?)\s+.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s*[-–|]\s*(?:official|lyrics|audio|video).*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s{2,}"""), " ")
             .trim()
     }
 
-    private fun cleanArtistQuery(rawArtist: String): String {
+    internal fun cleanArtistQuery(rawArtist: String): String {
         return rawArtist
             .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""VEVO$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*Official$""", RegexOption.IGNORE_CASE), "")
             .trim()
+    }
+
+    private companion object {
+        const val MAX_CACHE_SIZE = 50
+        val ARTIST_TITLE_SPLIT_REGEX = Regex("""\s+[-–—]\s+""")
     }
 }

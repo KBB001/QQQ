@@ -9,7 +9,10 @@
 -keep class org.mozilla.classfile.ClassFileWriter { *; }
 -keep class com.grack.nanojson.** { *; }
 -keep class org.jsoup.** { *; }
--dontwarn org.mozilla.javascript.tools.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn java.beans.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
 -dontwarn com.grack.nanojson.**
 -dontwarn org.jsoup.**
 -dontwarn org.conscrypt.**

@@ -403,6 +403,113 @@ class ExampleUnitTest {
         assertTrue(formatted.any { (_, text) -> text.contains("Security hardening by @dev") })
     }
 
+    @Test
+    fun shuffleBagQueue_visitsAllTracksBeforeRepeatingAndPreservesBackHistory() {
+        val bag = com.example.playback.ShuffleBagQueue(kotlin.random.Random(42))
+        val queueSize = 5
+        bag.reset(queueSize = queueSize, currentIndex = 0)
+
+        val visited = mutableListOf(0)
+        repeat(queueSize - 1) {
+            val next = bag.nextIndex(
+                queueSize = queueSize,
+                currentIndex = visited.last(),
+                repeatMode = com.example.domain.model.RepeatMode.OFF
+            )
+            assertTrue("Expected non-null next index before cycle completes", next != null)
+            visited += next!!
+        }
+        assertEquals((0 until queueSize).toSet(), visited.toSet())
+        assertEquals(
+            null,
+            bag.nextIndex(
+                queueSize = queueSize,
+                currentIndex = visited.last(),
+                repeatMode = com.example.domain.model.RepeatMode.OFF
+            )
+        )
+
+        // Stepping back restores exact previously visited tracks in LIFO order
+        val prev1 = bag.previousIndex(
+            queueSize = queueSize,
+            currentIndex = visited.last(),
+            repeatMode = com.example.domain.model.RepeatMode.OFF
+        )
+        assertEquals(visited[visited.size - 2], prev1)
+    }
+
+    @Test
+    fun streamResolver_ranksCandidatesByQualityAndSourceAndFiltersEncryptedCiphers() {
+        val candidates = listOf(
+            com.example.domain.model.StreamCandidate(
+                url = "https://cdn.example/low_webm",
+                mimeType = "audio/webm",
+                bitrateBps = 64_000L,
+                source = "piped"
+            ),
+            com.example.domain.model.StreamCandidate(
+                url = "https://cdn.example/high_mp4",
+                mimeType = "audio/mp4",
+                bitrateBps = 192_000L,
+                source = "newpipe"
+            ),
+            com.example.domain.model.StreamCandidate(
+                url = "http://insecure.example/audio.mp3",
+                mimeType = "audio/mpeg",
+                bitrateBps = 320_000L,
+                source = "account"
+            )
+        )
+        val ranked = com.example.data.remote.YouTubeStreamResolver.rankCandidates(
+            rawCandidates = candidates,
+            audioQuality = com.example.domain.model.AudioQuality.HIGH
+        )
+        assertEquals(2, ranked.size)
+        assertEquals("https://cdn.example/high_mp4", ranked.first().url)
+
+        val obfuscatedCipher = "s=OBFUSCATED_SIG&sp=sig&url=https%3A%2F%2Fcdn.example%2Fstream"
+        assertEquals(
+            null,
+            com.example.data.remote.YouTubeStreamResolver.extractDirectUrlFromCipher(obfuscatedCipher)
+        )
+        val directSigCipher = "sig=PLAIN_SIG&sp=signature&url=https%3A%2F%2Fcdn.example%2Fstream"
+        assertEquals(
+            "https://cdn.example/stream?signature=PLAIN_SIG",
+            com.example.data.remote.YouTubeStreamResolver.extractDirectUrlFromCipher(directSigCipher)
+        )
+    }
+
+    @Test
+    fun trackDownloadManager_validatesContentTypesAndResolvesContainerExtensions() {
+        assertTrue(com.example.data.local.TrackDownloadManager.isValidAudioContentType("audio/mp4; codecs=\"mp4a.40.2\""))
+        assertTrue(com.example.data.local.TrackDownloadManager.isValidAudioContentType("audio/webm"))
+        assertTrue(com.example.data.local.TrackDownloadManager.isValidAudioContentType("application/octet-stream"))
+        assertFalse(com.example.data.local.TrackDownloadManager.isValidAudioContentType("text/html; charset=utf-8"))
+
+        assertEquals("webm", com.example.data.local.TrackDownloadManager.determineExtensionFromContentType("audio/webm; codecs=opus"))
+        assertEquals("mp3", com.example.data.local.TrackDownloadManager.determineExtensionFromContentType("audio/mpeg"))
+        assertEquals("ogg", com.example.data.local.TrackDownloadManager.determineExtensionFromContentType("audio/ogg"))
+        assertEquals("m4a", com.example.data.local.TrackDownloadManager.determineExtensionFromContentType("audio/mp4"))
+    }
+
+    @Test
+    fun lyricsRepository_extractsArtistAndTitleFromYouTubeChannelNoise() {
+        val repo = LyricsRepository(OkHttpClient())
+        val (artist1, title1) = repo.resolveSearchArtistAndTitle(
+            rawTitle = "Miyagi & Эндшпиль - I Got Love (Official Audio)",
+            rawArtist = "Hajime Records - Topic"
+        )
+        assertEquals("Miyagi & Эндшпиль", artist1)
+        assertEquals("I Got Love", title1)
+
+        val (artist2, title2) = repo.resolveSearchArtistAndTitle(
+            rawTitle = "Blinding Lights [Official Video]",
+            rawArtist = "TheWeekndVEVO"
+        )
+        assertEquals("TheWeeknd", artist2)
+        assertEquals("Blinding Lights", title2)
+    }
+
     private class FakeChain(private val req: okhttp3.Request) : okhttp3.Interceptor.Chain {
         override fun request(): okhttp3.Request = req
         override fun proceed(request: okhttp3.Request): okhttp3.Response {

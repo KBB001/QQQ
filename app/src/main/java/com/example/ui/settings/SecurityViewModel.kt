@@ -118,6 +118,9 @@ class SecurityViewModel @Inject constructor(
                     is UpdateCheckOutcome.Failure -> {
                         onUpToDateOrError(outcome.message)
                     }
+                    UpdateCheckOutcome.NotConfigured -> {
+                        onUpToDateOrError("Источник обновлений GitHub не задан для этой сборки")
+                    }
                 }
             } finally {
                 isCheckingUpdatesFlow.value = false

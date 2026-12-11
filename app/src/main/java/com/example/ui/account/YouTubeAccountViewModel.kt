@@ -30,7 +30,8 @@ data class YouTubeAccountUiState(
     val favoriteCount: Int = 0,
     val playlistCount: Int = 0,
     val historyCount: Int = 0,
-    val isOnline: Boolean = true
+    val isOnline: Boolean = true,
+    val sessionExpiredMessage: String? = null
 )
 
 @HiltViewModel
@@ -69,8 +70,9 @@ class YouTubeAccountViewModel @Inject constructor(
 
     val uiState: StateFlow<YouTubeAccountUiState> = combine(
         accountDataFlow,
-        libraryCountsFlow
-    ) { base, stats ->
+        libraryCountsFlow,
+        accountRepository.sessionExpiredMessage
+    ) { base, stats, expiredMsg ->
         YouTubeAccountUiState(
             accounts = base.accounts,
             activeAccount = base.activeAccount,
@@ -80,7 +82,8 @@ class YouTubeAccountViewModel @Inject constructor(
             favoriteCount = stats.favorites,
             playlistCount = stats.playlists,
             historyCount = stats.history,
-            isOnline = stats.isOnline
+            isOnline = stats.isOnline,
+            sessionExpiredMessage = expiredMsg
         )
     }.stateIn(
         scope = viewModelScope,

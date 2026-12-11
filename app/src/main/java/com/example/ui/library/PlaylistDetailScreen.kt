@@ -35,11 +35,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -372,20 +375,45 @@ fun PlaylistDetailScreen(
                                     }
                                 }
 
+                                val activePlaylistDownloads = uiState.tracks.filter { it.id in uiState.downloadingIds }
                                 if (hasMissingOffline && uiState.tracks.isNotEmpty()) {
                                     IconButton(
-                                        onClick = { viewModel.downloadAllMissing(onShowMessage) },
-                                        enabled = !uiState.isBatchDownloading,
+                                        onClick = {
+                                            if (activePlaylistDownloads.isNotEmpty()) {
+                                                viewModel.cancelAllDownloads(onShowMessage)
+                                            } else {
+                                                viewModel.downloadAllMissing(onShowMessage)
+                                            }
+                                        },
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
                                             .testTag("playlist_download_all_button")
                                     ) {
-                                        if (uiState.isBatchDownloading) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                        if (activePlaylistDownloads.isNotEmpty()) {
+                                            val firstProgress = activePlaylistDownloads
+                                                .firstNotNullOfOrNull { uiState.downloadProgress[it.id]?.fraction }
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (firstProgress != null && firstProgress > 0f) {
+                                                    CircularProgressIndicator(
+                                                        progress = { firstProgress },
+                                                        modifier = Modifier.size(22.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                } else {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(22.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Отменить загрузку плейлиста",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
                                         } else {
                                             Icon(
                                                 imageVector = SonoraIcons.DownloadForOffline,
@@ -393,6 +421,70 @@ fun PlaylistDetailScreen(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        val activeInPlaylist = uiState.tracks.filter { it.id in uiState.downloadingIds }
+                        if (activeInPlaylist.isNotEmpty()) {
+                            val currentTrackProgress = activeInPlaylist
+                                .firstNotNullOfOrNull { uiState.downloadProgress[it.id] }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp)
+                                    .testTag("playlist_batch_progress_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (currentTrackProgress != null && currentTrackProgress.percent > 0) {
+                                                "Загрузка (${activeInPlaylist.size}): ${currentTrackProgress.title} — ${currentTrackProgress.percent}%"
+                                            } else {
+                                                "Фоновая загрузка: осталось ${activeInPlaylist.size}"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { viewModel.cancelAllDownloads(onShowMessage) },
+                                            modifier = Modifier.testTag("playlist_cancel_all_downloads_button")
+                                        ) {
+                                            Text("Отменить")
+                                        }
+                                    }
+                                    if (currentTrackProgress != null && currentTrackProgress.fraction > 0f) {
+                                        LinearProgressIndicator(
+                                            progress = { currentTrackProgress.fraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape)
+                                        )
                                     }
                                 }
                             }
@@ -444,6 +536,7 @@ fun PlaylistDetailScreen(
                                 isFavorite = track.id in uiState.favoriteIds,
                                 isDownloaded = track.id in uiState.downloadedIds,
                                 isDownloading = track.id in uiState.downloadingIds,
+                                downloadProgress = uiState.downloadProgress[track.id]?.fraction,
                                 onPlayClick = { viewModel.playTrack(track) },
                                 onFavoriteClick = { viewModel.toggleFavorite(track) },
                                 onPlayNextClick = {
@@ -452,6 +545,7 @@ fun PlaylistDetailScreen(
                                 },
                                 onStartRadioClick = { viewModel.startTrackRadio(track, onShowMessage) },
                                 onDownloadClick = { viewModel.toggleDownload(track, onShowMessage) },
+                                onCancelDownloadClick = { viewModel.cancelDownload(track.id, onShowMessage) },
                                 onRemoveFromPlaylistClick = {
                                     viewModel.removeTrack(track.id)
                                     onShowMessage("Трек удалён из плейлиста")

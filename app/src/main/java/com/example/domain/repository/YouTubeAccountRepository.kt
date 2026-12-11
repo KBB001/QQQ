@@ -11,6 +11,7 @@ interface YouTubeAccountRepository {
     val activeAccount: Flow<YouTubeAccount?>
     val autoSyncEnabled: Flow<Boolean>
     val syncState: StateFlow<AccountSyncState>
+    val sessionExpiredMessage: StateFlow<String?>
 
     suspend fun signInWithSession(
         cookieHeader: String,
@@ -27,4 +28,5 @@ interface YouTubeAccountRepository {
     suspend fun syncAndMergeActiveAccount(): Result<AccountSyncSummary>
     suspend fun unifyAllAccountsIntoActive(): Result<AccountSyncSummary>
     fun clearSyncState()
+    fun dismissSessionExpiredNotice()
 }

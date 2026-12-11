@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -14,12 +15,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.common.NetworkMonitor
@@ -35,6 +43,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 
+data class PendingSearchRequest(
+    val query: String,
+    val autoPlayTopResult: Boolean = false
+)
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
@@ -47,7 +60,7 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var networkMonitor: NetworkMonitor
 
-    private val pendingSearchQueryFlow = MutableStateFlow<String?>(null)
+    private val pendingSearchRequestFlow = MutableStateFlow<PendingSearchRequest?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,8 +73,9 @@ class MainActivity : ComponentActivity() {
             val appSettings by settingsRepository.settings.collectAsStateWithLifecycle(
                 initialValue = AppSettings()
             )
-            val pendingSearchQuery by pendingSearchQueryFlow.collectAsStateWithLifecycle()
+            val pendingSearchRequest by pendingSearchRequestFlow.collectAsStateWithLifecycle()
             var startupAvailableVersion by remember { mutableStateOf<String?>(null) }
+            var showNotificationRationale by remember { mutableStateOf(false) }
 
             val isDark = when (appSettings.themeMode) {
                 AppThemeMode.DARK -> true
@@ -105,30 +119,79 @@ class MainActivity : ComponentActivity() {
                             context,
                             Manifest.permission.POST_NOTIFICATIONS
                         ) == PackageManager.PERMISSION_GRANTED
-                        if (!granted) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        val prefs = context.getSharedPreferences(PREFS_UI, MODE_PRIVATE)
+                        val alreadyAsked = prefs.getBoolean(KEY_NOTIF_RATIONALE_SHOWN, false)
+                        if (!granted && !alreadyAsked) {
+                            showNotificationRationale = true
                         }
                     }
 
                     runCatching {
-                        val persisted = settingsRepository.settings.first()
-                        val now = System.currentTimeMillis()
-                        val due = persisted.autoCheckUpdatesEnabled &&
-                            networkMonitor.isOnline.value &&
-                            (now - persisted.lastUpdateCheckAtMs >= AUTO_UPDATE_INTERVAL_MS)
-                        if (due) {
-                            settingsRepository.setLastUpdateCheckAtMs(now)
-                            val outcome = appUpdateRepository.checkForUpdate()
-                            if (outcome is UpdateCheckOutcome.UpdateAvailable) {
-                                startupAvailableVersion = outcome.info.tagName
+                        if (appUpdateRepository.isUpdateSourceConfigured()) {
+                            val persisted = settingsRepository.settings.first()
+                            val now = System.currentTimeMillis()
+                            val due = persisted.autoCheckUpdatesEnabled &&
+                                networkMonitor.isOnline.value &&
+                                (now - persisted.lastUpdateCheckAtMs >= AUTO_UPDATE_INTERVAL_MS)
+                            if (due) {
+                                settingsRepository.setLastUpdateCheckAtMs(now)
+                                val outcome = appUpdateRepository.checkForUpdate()
+                                if (outcome is UpdateCheckOutcome.UpdateAvailable) {
+                                    startupAvailableVersion = outcome.info.tagName
+                                }
                             }
                         }
                     }
                 }
 
+                if (showNotificationRationale && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            context.getSharedPreferences(PREFS_UI, MODE_PRIVATE)
+                                .edit()
+                                .putBoolean(KEY_NOTIF_RATIONALE_SHOWN, true)
+                                .apply()
+                            showNotificationRationale = false
+                        },
+                        title = { Text("Уведомления плеера и загрузок") },
+                        text = { Text(stringResource(R.string.notification_permission_rationale)) },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    context.getSharedPreferences(PREFS_UI, MODE_PRIVATE)
+                                        .edit()
+                                        .putBoolean(KEY_NOTIF_RATIONALE_SHOWN, true)
+                                        .apply()
+                                    showNotificationRationale = false
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                },
+                                modifier = Modifier.testTag("notification_rationale_confirm")
+                            ) {
+                                Text("Разрешить")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    context.getSharedPreferences(PREFS_UI, MODE_PRIVATE)
+                                        .edit()
+                                        .putBoolean(KEY_NOTIF_RATIONALE_SHOWN, true)
+                                        .apply()
+                                    showNotificationRationale = false
+                                },
+                                modifier = Modifier.testTag("notification_rationale_dismiss")
+                            ) {
+                                Text("Позже")
+                            }
+                        },
+                        modifier = Modifier.testTag("notification_rationale_dialog")
+                    )
+                }
+
                 SonoraNavHost(
-                    pendingSearchQuery = pendingSearchQuery,
-                    onConsumePendingSearchQuery = { pendingSearchQueryFlow.value = null },
+                    pendingSearchQuery = pendingSearchRequest?.query,
+                    pendingSearchAutoPlay = pendingSearchRequest?.autoPlayTopResult == true,
+                    onConsumePendingSearchQuery = { pendingSearchRequestFlow.value = null },
                     startupUpdateTag = startupAvailableVersion,
                     onConsumeStartupUpdate = { startupAvailableVersion = null }
                 )
@@ -144,14 +207,37 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        val query = intent.getStringExtra(SearchManager.QUERY)
+        val action = intent.action.orEmpty()
+        val isVoicePlayAction = action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH ||
+            action == "android.media.action.MEDIA_PLAY_FROM_SEARCH"
+
+        val rawQuery = intent.getStringExtra(SearchManager.QUERY)
+            ?: intent.getStringExtra(MediaStore.EXTRA_MEDIA_TITLE)
+            ?: intent.getStringExtra(MediaStore.EXTRA_MEDIA_ARTIST)
             ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!query.isNullOrBlank()) {
-            pendingSearchQueryFlow.value = query.trim()
+            ?: intent.dataString
+
+        val extractedUrl = rawQuery?.let { text ->
+            YOUTUBE_URL_REGEX.find(text)?.value
+        }
+
+        val finalQuery = (extractedUrl ?: rawQuery)?.trim().orEmpty()
+        if (finalQuery.isNotEmpty()) {
+            val autoPlaySingleUrl = extractedUrl != null && !finalQuery.contains("list=", ignoreCase = true)
+            pendingSearchRequestFlow.value = PendingSearchRequest(
+                query = finalQuery,
+                autoPlayTopResult = isVoicePlayAction || autoPlaySingleUrl
+            )
         }
     }
 
     private companion object {
         const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        const val PREFS_UI = "sonora_ui_prefs"
+        const val KEY_NOTIF_RATIONALE_SHOWN = "notif_rationale_shown"
+        val YOUTUBE_URL_REGEX = Regex(
+            "https?://(?:www\\.|m\\.|music\\.)?(?:youtube\\.com|youtu\\.be)/\\S+",
+            RegexOption.IGNORE_CASE
+        )
     }
 }

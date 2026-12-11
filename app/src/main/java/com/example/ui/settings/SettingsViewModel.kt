@@ -254,6 +254,8 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun isUpdateSourceConfigured(): Boolean = appUpdateRepository.isUpdateSourceConfigured()
+
     fun checkForUpdates(
         onMessage: (String) -> Unit,
         silentIfUpToDate: Boolean = false
@@ -275,6 +277,13 @@ class SettingsViewModel @Inject constructor(
                     updateStateFlow.value = AppUpdateUiState.Idle
                     if (!silentIfUpToDate) {
                         onMessage("Установлена актуальная версия (${outcome.currentVersion})")
+                    }
+                }
+
+                UpdateCheckOutcome.NotConfigured -> {
+                    updateStateFlow.value = AppUpdateUiState.Idle
+                    if (!silentIfUpToDate) {
+                        onMessage("Источник обновлений GitHub не задан для этой сборки")
                     }
                 }
 

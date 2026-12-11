@@ -10,6 +10,7 @@ import com.example.data.local.TrackDownloadManager
 import com.example.domain.model.PlaybackState
 import com.example.domain.model.Playlist
 import com.example.domain.model.Track
+import com.example.domain.model.TrackDownloadProgress
 import com.example.domain.model.YouTubeAccount
 import com.example.domain.recommendation.SmartRecommendationEngine
 import com.example.domain.recommendation.TasteSignalTracker
@@ -60,6 +61,7 @@ data class HomeUiState(
     val favoriteIds: Set<String> = emptySet(),
     val downloadedIds: Set<String> = emptySet(),
     val downloadingIds: Set<String> = emptySet(),
+    val downloadProgress: Map<String, TrackDownloadProgress> = emptyMap(),
     val playlists: List<Playlist> = emptyList(),
     val playbackState: PlaybackState = PlaybackState(),
     val activeAccount: YouTubeAccount? = null,
@@ -140,6 +142,7 @@ class HomeViewModel @Inject constructor(
         libraryRepository.observeFavoriteIds(),
         libraryRepository.observeDownloadedIds(),
         trackDownloadManager.downloadingIds,
+        trackDownloadManager.downloadProgress,
         libraryRepository.observePlaylists()
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -150,7 +153,8 @@ class HomeViewModel @Inject constructor(
             favoriteIds = values[3] as Set<String>,
             downloadedIds = values[4] as Set<String>,
             downloadingIds = values[5] as Set<String>,
-            playlists = values[6] as List<Playlist>
+            downloadProgress = values[6] as Map<String, TrackDownloadProgress>,
+            playlists = values[7] as List<Playlist>
         )
     }
 
@@ -210,6 +214,7 @@ class HomeViewModel @Inject constructor(
             favoriteIds = library.favoriteIds,
             downloadedIds = library.downloadedIds,
             downloadingIds = library.downloadingIds,
+            downloadProgress = library.downloadProgress,
             playlists = library.playlists,
             playbackState = playback,
             activeAccount = account,
@@ -598,17 +603,31 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun cancelDownload(trackId: String, onNotice: ((String) -> Unit)? = null) {
+        trackDownloadManager.cancelDownload(trackId)
+        onNotice?.invoke("Загрузка отменена")
+    }
+
     fun toggleDownload(track: Track, onNotice: (String) -> Unit) {
         viewModelScope.launch {
-            if (track.id in uiState.value.downloadedIds) {
-                trackDownloadManager.removeDownload(track.id)
-                onNotice("Офлайн-копия удалена")
-            } else {
-                onNotice("Загрузка «${track.title}»...")
-                trackDownloadManager.downloadTrack(track).onSuccess {
-                    onNotice("Сохранено для офлайн-прослушивания")
-                }.onFailure { err ->
-                    onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+            when (track.id) {
+                in uiState.value.downloadingIds -> {
+                    trackDownloadManager.cancelDownload(track.id)
+                    onNotice("Загрузка отменена")
+                }
+                in uiState.value.downloadedIds -> {
+                    trackDownloadManager.removeDownload(track.id)
+                    onNotice("Офлайн-копия удалена")
+                }
+                else -> {
+                    onNotice("Добавлено в очередь загрузки: «${track.title}»")
+                    trackDownloadManager.downloadTrack(track).onSuccess {
+                        onNotice("Сохранено для офлайн-прослушивания")
+                    }.onFailure { err ->
+                        if (err !is kotlinx.coroutines.CancellationException) {
+                            onNotice(FriendlyErrorMapper.map(err, "Ошибка загрузки"))
+                        }
+                    }
                 }
             }
         }
@@ -641,6 +660,7 @@ class HomeViewModel @Inject constructor(
         val favoriteIds: Set<String>,
         val downloadedIds: Set<String>,
         val downloadingIds: Set<String>,
+        val downloadProgress: Map<String, TrackDownloadProgress>,
         val playlists: List<Playlist>
     )
 }

@@ -10,6 +10,14 @@ enum class RepeatMode {
     ONE
 }
 
+@Serializable
+enum class PlaybackAudioSource {
+    NONE,
+    OFFLINE,
+    CACHE,
+    STREAM
+}
+
 @Immutable
 data class PlaybackProgress(
     val positionMs: Long = 0L,
@@ -31,5 +39,6 @@ data class PlaybackState(
     val playbackSpeed: Float = 1.0f,
     val sleepTimerRemainingMs: Long? = null,
     val audioSessionId: Int = 0,
+    val audioSource: PlaybackAudioSource = PlaybackAudioSource.NONE,
     val errorMessage: String? = null
 )

@@ -18,9 +18,11 @@ import com.example.core.security.SecurityStatusTracker
 import com.example.data.repository.PlaybackPersistenceStore
 import com.example.domain.model.ImplicitSignalType
 import com.example.domain.model.PersistedPlaybackState
+import com.example.domain.model.PlaybackAudioSource
 import com.example.domain.model.PlaybackProgress
 import com.example.domain.model.PlaybackState
 import com.example.domain.model.RepeatMode
+import com.example.domain.model.StreamCandidate
 import com.example.domain.model.Track
 import com.example.domain.recommendation.SmartRecommendationEngine
 import com.example.domain.recommendation.TasteSignalTracker
@@ -99,6 +101,12 @@ class PlaybackManager @Inject constructor(
     private var replaySignalRecordedForCurrentTrack = false
     private var consecutiveQuickSkips = 0
     private val recentQuickSkippedTracks = ArrayDeque<Track>()
+
+    // Non-repeating shuffle & per-track candidate failover state
+    private val shuffleBag = ShuffleBagQueue()
+    private var activeTrackIdForCandidates: String? = null
+    private var activeStreamCandidates: List<StreamCandidate> = emptyList()
+    private var activeCandidateIndex: Int = 0
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -211,30 +219,74 @@ class PlaybackManager @Inject constructor(
             stalledOnNetwork = !networkMonitor.isOnline.value
             val state = _playbackState.value
             val track = state.currentTrack
+            val failingUrl = track?.streamUrl
+
+            if (!failingUrl.isNullOrBlank() && track != null) {
+                youTubeRepository.reportFailedStreamUrl(track.id, failingUrl)
+            }
+
             if (!stalledOnNetwork &&
                 track != null &&
                 track.localFilePath.isNullOrBlank() &&
-                retriedExpiredStreamTrackId != track.id &&
                 state.currentIndex in state.queue.indices
             ) {
-                retriedExpiredStreamTrackId = track.id
                 val resumePos = (mediaController?.currentPosition ?: state.positionMs).coerceAtLeast(0L)
-                val clearedQueue = state.queue.map {
-                    if (it.id == track.id) it.copy(streamUrl = null) else it
+
+                // 1. Instant failover across pre-resolved alternative candidates for the SAME track
+                if (activeTrackIdForCandidates == track.id &&
+                    activeCandidateIndex + 1 < activeStreamCandidates.size
+                ) {
+                    activeCandidateIndex++
+                    val nextCandidate = activeStreamCandidates[activeCandidateIndex]
+                    val updatedTrack = track.copy(streamUrl = nextCandidate.url)
+                    val updatedQueue = state.queue.mapIndexed { idx, item ->
+                        if (idx == state.currentIndex || item.id == track.id) updatedTrack else item
+                    }
+                    _playbackState.update {
+                        it.copy(
+                            currentTrack = updatedTrack,
+                            queue = updatedQueue,
+                            isPlaying = false,
+                            isBuffering = true,
+                            isLoadingStream = false,
+                            errorMessage = null
+                        )
+                    }
+                    resolveJob?.cancel()
+                    resolveJob = scope.launch {
+                        playResolvedMedia(
+                            track = updatedTrack,
+                            index = state.currentIndex,
+                            mediaUri = Uri.parse(nextCandidate.url),
+                            startPosMs = resumePos,
+                            audioSource = resolveRemoteAudioSource(updatedTrack.id)
+                        )
+                    }
+                    return
                 }
-                _playbackState.update {
-                    it.copy(
-                        currentTrack = track.copy(streamUrl = null),
-                        queue = clearedQueue,
-                        isPlaying = false,
-                        isBuffering = false,
-                        isLoadingStream = true,
-                        errorMessage = null
-                    )
+
+                // 2. Fresh extraction retry once for the SAME track
+                if (retriedExpiredStreamTrackId != track.id) {
+                    retriedExpiredStreamTrackId = track.id
+                    val clearedQueue = state.queue.map {
+                        if (it.id == track.id) it.copy(streamUrl = null) else it
+                    }
+                    _playbackState.update {
+                        it.copy(
+                            currentTrack = track.copy(streamUrl = null),
+                            queue = clearedQueue,
+                            isPlaying = false,
+                            isBuffering = false,
+                            isLoadingStream = true,
+                            errorMessage = null
+                        )
+                    }
+                    loadAndPlayAtIndex(state.currentIndex, resumePos, forceRefreshStream = true)
+                    return
                 }
-                loadAndPlayAtIndex(state.currentIndex, resumePos, forceRefreshStream = true)
-                return
             }
+
+            // 3. Stop cleanly on this track (never skip to another track) and surface Retry UI
             _playbackState.update {
                 it.copy(
                     isPlaying = false,
@@ -289,6 +341,12 @@ class PlaybackManager @Inject constructor(
         } else {
             restored.positionMs.coerceAtLeast(0L)
         }
+        val restoredSource = when {
+            !track.localFilePath.isNullOrBlank() && File(track.localFilePath).exists() -> PlaybackAudioSource.OFFLINE
+            audioCacheProvider?.hasCachedAudio(track.id) == true -> PlaybackAudioSource.CACHE
+            else -> PlaybackAudioSource.NONE
+        }
+        shuffleBag.reset(restored.queue.size, restored.currentIndex)
         pendingRestorePositionMs = clampedPos
         _playbackProgress.value = PlaybackProgress(positionMs = clampedPos, durationMs = durationMs)
         _playbackState.update {
@@ -304,6 +362,7 @@ class PlaybackManager @Inject constructor(
                 shuffleEnabled = restored.shuffleEnabled,
                 repeatMode = restored.repeatMode,
                 playbackSpeed = restored.playbackSpeed,
+                audioSource = restoredSource,
                 errorMessage = null
             )
         }
@@ -459,11 +518,15 @@ class PlaybackManager @Inject constructor(
         pendingRestorePositionMs = 0L
         pendingMediaItem = null
         retriedExpiredStreamTrackId = null
+        activeTrackIdForCandidates = null
+        activeStreamCandidates = emptyList()
+        activeCandidateIndex = 0
         consecutiveQuickSkips = 0
         recentQuickSkippedTracks.clear()
 
         val normalizedQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
         val targetIndex = normalizedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        shuffleBag.reset(normalizedQueue.size, targetIndex)
 
         val initialDur = track.durationSeconds * 1000L
         _playbackProgress.value = PlaybackProgress(positionMs = 0L, durationMs = initialDur)
@@ -493,6 +556,7 @@ class PlaybackManager @Inject constructor(
         val currentIdx = filtered.indexOfFirst { it.id == state.currentTrack.id }.coerceAtLeast(0)
         val insertIdx = (currentIdx + 1).coerceAtMost(filtered.size)
         filtered.add(insertIdx, track)
+        shuffleBag.onQueueModified(filtered.size, currentIdx)
         _playbackState.update {
             it.copy(
                 queue = filtered,
@@ -518,6 +582,7 @@ class PlaybackManager @Inject constructor(
             fromIndex > state.currentIndex && toIndex <= state.currentIndex -> state.currentIndex + 1
             else -> state.currentIndex
         }
+        shuffleBag.onQueueModified(mutable.size, newCurrentIdx)
         _playbackState.update {
             it.copy(queue = mutable, currentIndex = newCurrentIdx)
         }
@@ -534,6 +599,7 @@ class PlaybackManager @Inject constructor(
             state.currentIndex > index -> state.currentIndex - 1
             else -> state.currentIndex
         }
+        shuffleBag.onQueueModified(mutable.size, newCurrentIdx)
         _playbackState.update {
             it.copy(queue = mutable, currentIndex = newCurrentIdx)
         }
@@ -552,8 +618,10 @@ class PlaybackManager @Inject constructor(
         val existingIds = state.queue.map { it.id }.toSet()
         val toAdd = tracks.filterNot { it.id in existingIds }
         if (toAdd.isEmpty()) return 0
+        val nextQueue = state.queue + toAdd
+        shuffleBag.onQueueModified(nextQueue.size, state.currentIndex)
         _playbackState.update {
-            it.copy(queue = it.queue + toAdd)
+            it.copy(queue = nextQueue)
         }
         schedulePersistPlaybackState()
         syncUpcomingMediaItemsToController()
@@ -567,8 +635,10 @@ class PlaybackManager @Inject constructor(
         if (curIdx !in state.queue.indices || curIdx >= state.queue.lastIndex - 1) return
         val beforeAndCurrent = state.queue.subList(0, curIdx + 1)
         val upcoming = state.queue.subList(curIdx + 1, state.queue.size).shuffled()
+        val nextQueue = beforeAndCurrent + upcoming
+        shuffleBag.onQueueModified(nextQueue.size, curIdx)
         _playbackState.update {
-            it.copy(queue = beforeAndCurrent + upcoming)
+            it.copy(queue = nextQueue)
         }
         schedulePersistPlaybackState()
         syncUpcomingMediaItemsToController()
@@ -580,6 +650,7 @@ class PlaybackManager @Inject constructor(
         val curIdx = state.currentIndex
         if (curIdx !in state.queue.indices || curIdx >= state.queue.lastIndex) return
         val kept = state.queue.subList(0, curIdx + 1).toList()
+        shuffleBag.onQueueModified(kept.size, curIdx)
         _playbackState.update {
             it.copy(queue = kept)
         }
@@ -647,6 +718,57 @@ class PlaybackManager @Inject constructor(
         }
     }
 
+    private fun resolveRemoteAudioSource(trackId: String): PlaybackAudioSource =
+        if (audioCacheProvider?.hasCachedAudio(trackId) == true) {
+            PlaybackAudioSource.CACHE
+        } else {
+            PlaybackAudioSource.STREAM
+        }
+
+    private suspend fun playResolvedMedia(
+        track: Track,
+        index: Int,
+        mediaUri: Uri,
+        startPosMs: Long,
+        audioSource: PlaybackAudioSource
+    ) {
+        val updatedQueue = _playbackState.value.queue.toMutableList()
+        if (index in updatedQueue.indices && updatedQueue[index].id == track.id) {
+            updatedQueue[index] = track
+        }
+        _playbackState.update {
+            it.copy(
+                currentTrack = track,
+                queue = updatedQueue,
+                isLoadingStream = false,
+                audioSource = audioSource
+            )
+        }
+
+        val mediaItem = buildMediaItem(track, mediaUri)
+        val controller = mediaController
+        if (controller != null) {
+            pendingMediaItem = null
+            fadeOutEnvelopeIfPlaying()
+            controller.setPlaybackSpeed(_playbackState.value.playbackSpeed)
+            syncRepeatModeToController(_playbackState.value.repeatMode)
+            if (startPosMs > 0L) {
+                controller.setMediaItem(mediaItem, startPosMs)
+            } else {
+                controller.setMediaItem(mediaItem)
+            }
+            controller.prepare()
+            controller.play()
+            fadeInEnvelope()
+            syncUpcomingMediaItemsToController()
+            schedulePrefetchWindow()
+        } else {
+            pendingMediaItem = mediaItem to startPosMs
+            pendingRestorePositionMs = startPosMs
+            connectController()
+        }
+    }
+
     private fun loadAndPlayAtIndex(
         index: Int,
         startPositionMs: Long = 0L,
@@ -659,6 +781,11 @@ class PlaybackManager @Inject constructor(
         val track = queue.getOrNull(index) ?: return
         if (!forceRefreshStream && retriedExpiredStreamTrackId != null && retriedExpiredStreamTrackId != track.id) {
             retriedExpiredStreamTrackId = null
+        }
+        if (forceRefreshStream || activeTrackIdForCandidates != track.id) {
+            activeTrackIdForCandidates = track.id
+            activeStreamCandidates = emptyList()
+            activeCandidateIndex = 0
         }
 
         recordedCompletionTrackId = null
@@ -694,22 +821,33 @@ class PlaybackManager @Inject constructor(
                 }
                 ?.takeIf(::isAllowedRemoteStreamUrl)
 
-            val playableUriResult: Result<Uri> = if (!offlinePath.isNullOrBlank()) {
-                Result.success(Uri.fromFile(File(offlinePath)))
+            val playableResult: Result<Pair<Uri, PlaybackAudioSource>> = if (!offlinePath.isNullOrBlank()) {
+                Result.success(Uri.fromFile(File(offlinePath)) to PlaybackAudioSource.OFFLINE)
             } else if (!forceRefreshStream && cachedRemoteUrl != null) {
-                Result.success(Uri.parse(cachedRemoteUrl))
+                if (activeStreamCandidates.isEmpty()) {
+                    activeStreamCandidates = listOf(StreamCandidate(url = cachedRemoteUrl, source = "cached"))
+                    activeCandidateIndex = 0
+                }
+                Result.success(Uri.parse(cachedRemoteUrl) to resolveRemoteAudioSource(track.id))
             } else {
                 val quality = settingsRepository.settings.first().audioQuality
-                youTubeRepository.getAudioStreamUrl(
+                youTubeRepository.getAudioStreamCandidates(
                     videoId = track.id,
                     audioQuality = quality,
                     forceRefresh = forceRefreshStream
                 ).fold(
-                    onSuccess = { url ->
-                        if (isAllowedRemoteStreamUrl(url)) {
-                            Result.success(Uri.parse(url))
+                    onSuccess = { rawCandidates ->
+                        val safeCandidates = rawCandidates.filter { candidate ->
+                            val allowed = isAllowedRemoteStreamUrl(candidate.url)
+                            if (!allowed) securityStatusTracker?.recordBlockedInsecureConnection(candidate.url)
+                            allowed
+                        }
+                        if (safeCandidates.isNotEmpty()) {
+                            activeTrackIdForCandidates = track.id
+                            activeStreamCandidates = safeCandidates
+                            activeCandidateIndex = 0
+                            Result.success(Uri.parse(safeCandidates.first().url) to resolveRemoteAudioSource(track.id))
                         } else {
-                            securityStatusTracker?.recordBlockedInsecureConnection(url)
                             Result.failure(
                                 javax.net.ssl.SSLPeerUnverifiedException(
                                     "Заблокирован небезопасный аудиопоток без HTTPS"
@@ -721,48 +859,19 @@ class PlaybackManager @Inject constructor(
                 )
             }
 
-            playableUriResult.fold(
-                onSuccess = { mediaUri ->
+            playableResult.fold(
+                onSuccess = { (mediaUri, audioSource) ->
                     val resolvedTrack = track.copy(
                         localFilePath = offlinePath ?: track.localFilePath,
                         streamUrl = if (offlinePath == null) mediaUri.toString() else track.streamUrl
                     )
-                    val updatedQueue = _playbackState.value.queue.toMutableList()
-                    if (index in updatedQueue.indices && updatedQueue[index].id == resolvedTrack.id) {
-                        updatedQueue[index] = resolvedTrack
-                    }
-                    _playbackState.update {
-                        it.copy(
-                            currentTrack = resolvedTrack,
-                            queue = updatedQueue,
-                            isLoadingStream = false
-                        )
-                    }
-
-                    val mediaItem = buildMediaItem(resolvedTrack, mediaUri)
-
-                    val controller = mediaController
-                    if (controller != null) {
-                        pendingMediaItem = null
-                        fadeOutEnvelopeIfPlaying()
-                        controller.setPlaybackSpeed(_playbackState.value.playbackSpeed)
-                        syncRepeatModeToController(_playbackState.value.repeatMode)
-                        if (clampedStartPos > 0L) {
-                            controller.setMediaItem(mediaItem, clampedStartPos)
-                        } else {
-                            controller.setMediaItem(mediaItem)
-                        }
-                        controller.prepare()
-                        controller.play()
-                        fadeInEnvelope()
-                        syncUpcomingMediaItemsToController()
-                        schedulePrefetchWindow()
-                    } else {
-                        pendingMediaItem = mediaItem to clampedStartPos
-                        pendingRestorePositionMs = clampedStartPos
-                        connectController()
-                    }
-
+                    playResolvedMedia(
+                        track = resolvedTrack,
+                        index = index,
+                        mediaUri = mediaUri,
+                        startPosMs = clampedStartPos,
+                        audioSource = audioSource
+                    )
                     ensureInfiniteQueueAhead()
                     scope.launch {
                         libraryRepository.recordPlayback(resolvedTrack)
@@ -785,6 +894,51 @@ class PlaybackManager @Inject constructor(
                 }
             )
         }
+    }
+
+    fun retryCurrentTrack() {
+        val state = _playbackState.value
+        val idx = state.currentIndex
+        val track = state.currentTrack
+        if (idx !in state.queue.indices || track == null) {
+            if (track != null) playTrack(track, state.queue.ifEmpty { listOf(track) })
+            return
+        }
+        val resumePos = (mediaController?.currentPosition?.takeIf { it > 0L }
+            ?: pendingRestorePositionMs.takeIf { it > 0L }
+            ?: state.positionMs).coerceAtLeast(0L)
+        pendingRestorePositionMs = 0L
+        retriedExpiredStreamTrackId = null
+        activeTrackIdForCandidates = track.id
+        activeStreamCandidates = emptyList()
+        activeCandidateIndex = 0
+        track.streamUrl?.let { youTubeRepository.reportFailedStreamUrl(track.id, it) }
+        val clearedQueue = state.queue.map {
+            if (it.id == track.id) it.copy(streamUrl = null) else it
+        }
+        _playbackState.update {
+            it.copy(
+                currentTrack = track.copy(streamUrl = null),
+                queue = clearedQueue,
+                errorMessage = null
+            )
+        }
+        loadAndPlayAtIndex(idx, resumePos, forceRefreshStream = true)
+    }
+
+    suspend fun awaitReadyAndTogglePlayPause() {
+        initialRestoreJob?.join()
+        togglePlayPause()
+    }
+
+    suspend fun awaitReadyAndSkipNext() {
+        initialRestoreJob?.join()
+        skipNext()
+    }
+
+    suspend fun awaitReadyAndSkipPrevious() {
+        initialRestoreJob?.join()
+        skipPrevious()
     }
 
     fun togglePlayPause() {
@@ -856,8 +1010,10 @@ class PlaybackManager @Inject constructor(
 
         val nextIndex = when {
             state.shuffleEnabled && state.queue.size > 1 -> {
-                val candidates = state.queue.indices.filter { it != state.currentIndex }
-                candidates.random()
+                shuffleBag.nextIndex(state.queue.size, state.currentIndex, state.repeatMode) ?: run {
+                    triggerAutoplayRadio()
+                    return
+                }
             }
             state.currentIndex + 1 < state.queue.size -> state.currentIndex + 1
             state.repeatMode == RepeatMode.ALL -> 0
@@ -882,16 +1038,25 @@ class PlaybackManager @Inject constructor(
             return
         }
         if (state.queue.isEmpty()) return
-        val prevIndex = when {
-            state.currentIndex - 1 >= 0 -> state.currentIndex - 1
-            state.repeatMode == RepeatMode.ALL -> state.queue.lastIndex
-            else -> 0
+        val prevIndex = if (state.shuffleEnabled && state.queue.size > 1) {
+            shuffleBag.previousIndex(state.queue.size, state.currentIndex, state.repeatMode) ?: 0
+        } else {
+            when {
+                state.currentIndex - 1 >= 0 -> state.currentIndex - 1
+                state.repeatMode == RepeatMode.ALL -> state.queue.lastIndex
+                else -> 0
+            }
         }
         loadAndPlayAtIndex(prevIndex)
     }
 
     fun toggleShuffle() {
-        _playbackState.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+        val state = _playbackState.value
+        val nextShuffle = !state.shuffleEnabled
+        if (nextShuffle) {
+            shuffleBag.reset(state.queue.size, state.currentIndex)
+        }
+        _playbackState.update { it.copy(shuffleEnabled = nextShuffle) }
         schedulePersistPlaybackState()
         syncUpcomingMediaItemsToController()
     }
@@ -1064,10 +1229,8 @@ class PlaybackManager @Inject constructor(
             return
         }
         val nextIndex = when {
-            state.shuffleEnabled && state.queue.size > 1 -> {
-                val candidates = state.queue.indices.filter { it != state.currentIndex }
-                candidates.random()
-            }
+            state.shuffleEnabled && state.queue.size > 1 ->
+                shuffleBag.nextIndex(state.queue.size, state.currentIndex, state.repeatMode)
             state.currentIndex + 1 < state.queue.size -> state.currentIndex + 1
             state.repeatMode == RepeatMode.ALL && state.queue.isNotEmpty() -> 0
             else -> null
@@ -1335,6 +1498,7 @@ class PlaybackManager @Inject constructor(
             .build()
         return MediaItem.Builder()
             .setMediaId(track.id)
+            .setCustomCacheKey(track.id)
             .setUri(mediaUri)
             .setMediaMetadata(mediaMetadata)
             .build()

@@ -583,6 +583,7 @@ fun HomeScreen(
                             isFavorite = track.id in uiState.favoriteIds,
                             isDownloaded = track.id in uiState.downloadedIds,
                             isDownloading = track.id in uiState.downloadingIds,
+                            downloadProgress = uiState.downloadProgress[track.id]?.fraction,
                             onPlayClick = { viewModel.playTrack(track, discover.tracks) },
                             onFavoriteClick = { viewModel.toggleFavorite(track) },
                             onPlayNextClick = {
@@ -591,6 +592,7 @@ fun HomeScreen(
                             },
                             onStartRadioClick = { viewModel.startTrackRadio(track, onShowMessage) },
                             onDownloadClick = { viewModel.toggleDownload(track, onShowMessage) },
+                            onCancelDownloadClick = { viewModel.cancelDownload(track.id, onShowMessage) },
                             onAddToPlaylistClick = { trackForPlaylistDialog = track },
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )

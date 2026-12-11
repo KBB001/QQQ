@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,9 +59,11 @@ fun MiniPlayerBar(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    onRetry: () -> Unit = onTogglePlayPause,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack
+    val hasError = !playbackState.errorMessage.isNullOrBlank() && !playbackState.isLoadingStream
 
     AnimatedVisibility(
         visible = track != null,
@@ -87,7 +90,14 @@ fun MiniPlayerBar(
                     .testTag("mini_player_bar"),
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (hasError) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+                    }
+                ),
                 tonalElevation = 0.dp,
                 shadowElevation = 10.dp
             ) {
@@ -124,16 +134,16 @@ fun MiniPlayerBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (playbackState.isLoadingStream) {
-                                    "Подключение потока..."
-                                } else {
-                                    track.artist
+                                text = when {
+                                    playbackState.isLoadingStream -> "Подключение потока..."
+                                    hasError -> playbackState.errorMessage.orEmpty()
+                                    else -> track.artist
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (playbackState.isLoadingStream) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    hasError -> MaterialTheme.colorScheme.error
+                                    playbackState.isLoadingStream -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -152,6 +162,36 @@ fun MiniPlayerBar(
                                     strokeWidth = 2.5.dp,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                            }
+                        } else if (hasError) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .minimumInteractiveComponentSize()
+                                    .clickable(onClick = onRetry)
+                                    .testTag("mini_player_retry_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Повторить",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Повторить",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         } else {
                             Box(
