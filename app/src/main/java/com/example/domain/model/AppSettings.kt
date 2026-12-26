@@ -17,6 +17,13 @@ enum class AppThemeMode(val label: String) {
     LIGHT("Light")
 }
 
+@Serializable
+enum class CookieConsentStatus {
+    UNDECIDED,
+    ACCEPTED,
+    DECLINED
+}
+
 @Immutable
 data class AppSettings(
     val audioQuality: AudioQuality = AudioQuality.HIGH,
@@ -29,5 +36,9 @@ data class AppSettings(
     val screenSecurityEnabled: Boolean = false,
     val encryptBackupsEnabled: Boolean = true,
     val autoCheckUpdatesEnabled: Boolean = true,
-    val lastUpdateCheckAtMs: Long = 0L
+    val lastUpdateCheckAtMs: Long = 0L,
+    val legalTermsAccepted: Boolean = false,
+    val legalTermsAcceptedAtMs: Long = 0L,
+    val cookieConsentStatus: CookieConsentStatus = CookieConsentStatus.UNDECIDED,
+    val cookieConsentUpdatedAtMs: Long = 0L
 )

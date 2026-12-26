@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.remote.YouTubeMusicAccountApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
@@ -1036,6 +1037,8 @@ class ExampleRobolectricTest {
       override suspend fun setEncryptBackupsEnabled(enabled: Boolean) = Unit
       override suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) = Unit
       override suspend fun setLastUpdateCheckAtMs(timestampMs: Long) = Unit
+      override suspend fun setLegalTermsAccepted(accepted: Boolean, timestampMs: Long) = Unit
+      override suspend fun setCookieConsentStatus(status: com.example.domain.model.CookieConsentStatus, timestampMs: Long) = Unit
     }
 
     val manager = com.example.data.local.TrackDownloadManager(
@@ -1297,6 +1300,8 @@ class ExampleRobolectricTest {
       override suspend fun setEncryptBackupsEnabled(enabled: Boolean) = Unit
       override suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) = Unit
       override suspend fun setLastUpdateCheckAtMs(timestampMs: Long) = Unit
+      override suspend fun setLegalTermsAccepted(accepted: Boolean, timestampMs: Long) = Unit
+      override suspend fun setCookieConsentStatus(status: com.example.domain.model.CookieConsentStatus, timestampMs: Long) = Unit
     }
 
     val manager = com.example.data.local.TrackDownloadManager(
@@ -1332,5 +1337,26 @@ class ExampleRobolectricTest {
     } finally {
       java.io.File(context.filesDir, "offline_tracks").deleteRecursively()
     }
+  }
+
+  @Test
+  fun `settingsRepository persists legalTermsAccepted and cookieConsentStatus`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.repository.SettingsRepositoryImpl(context)
+
+    repo.setLegalTermsAccepted(accepted = true, timestampMs = 1_766_700_000_000L)
+    repo.setCookieConsentStatus(
+      status = com.example.domain.model.CookieConsentStatus.DECLINED,
+      timestampMs = 1_766_700_005_000L
+    )
+
+    val saved = repo.settings.first()
+    org.junit.Assert.assertTrue(saved.legalTermsAccepted)
+    assertEquals(1_766_700_000_000L, saved.legalTermsAcceptedAtMs)
+    assertEquals(
+      com.example.domain.model.CookieConsentStatus.DECLINED,
+      saved.cookieConsentStatus
+    )
+    assertEquals(1_766_700_005_000L, saved.cookieConsentUpdatedAtMs)
   }
 }

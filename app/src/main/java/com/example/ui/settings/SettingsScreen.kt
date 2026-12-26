@@ -49,10 +49,16 @@ import com.example.domain.model.AccountSyncState
 import com.example.domain.model.AppThemeMode
 import com.example.domain.model.AppUpdateUiState
 import com.example.domain.model.AudioQuality
+import com.example.domain.model.CookieConsentStatus
 import com.example.playback.EqualizerState
 import com.example.ui.account.YouTubeAccountViewModel
 import com.example.ui.components.SonoraCard
 import com.example.ui.components.SonoraFilterPill
+import com.example.ui.legal.CookieConsentModalSheet
+import com.example.ui.legal.LegalDocumentSheet
+import com.example.ui.legal.LegalDocumentType
+import com.example.ui.legal.LegalDocuments
+import com.example.ui.legal.LegalOverviewSheet
 import com.example.ui.components.SonoraIcons
 import com.example.ui.components.SonoraSectionTitle
 import com.example.ui.components.SonoraSettingsActionRow
@@ -96,6 +102,9 @@ fun SettingsScreen(
     var passwordInput by remember { mutableStateOf("") }
     var passwordConfirmInput by remember { mutableStateOf("") }
     var passwordError by remember { mutableStateOf<String?>(null) }
+    var showLegalOverviewSheet by remember { mutableStateOf(false) }
+    var showCookieConsentSheet by remember { mutableStateOf(false) }
+    var activeLegalDocument by remember { mutableStateOf<LegalDocumentType?>(null) }
 
     fun notifyRestoreSuccess(summary: com.example.data.repository.BackupRestoreSummary) {
         val parts = buildList {
@@ -565,6 +574,49 @@ fun SettingsScreen(
         }
     }
 
+    if (showLegalOverviewSheet) {
+        LegalOverviewSheet(
+            termsAccepted = uiState.settings.legalTermsAccepted,
+            cookieStatus = uiState.settings.cookieConsentStatus,
+            onOpenDocument = { docType ->
+                showLegalOverviewSheet = false
+                activeLegalDocument = docType
+            },
+            onOpenCookieSettings = {
+                showLegalOverviewSheet = false
+                showCookieConsentSheet = true
+            },
+            onDismiss = { showLegalOverviewSheet = false }
+        )
+    }
+
+    if (showCookieConsentSheet) {
+        CookieConsentModalSheet(
+            onAccept = {
+                viewModel.setCookieConsentStatus(CookieConsentStatus.ACCEPTED)
+                showCookieConsentSheet = false
+                onShowMessage("Согласие на cookies сохранено: приняты")
+            },
+            onDecline = {
+                viewModel.setCookieConsentStatus(CookieConsentStatus.DECLINED)
+                showCookieConsentSheet = false
+                onShowMessage("Согласие на cookies сохранено: отклонены")
+            },
+            onOpenPrivacyPolicy = {
+                showCookieConsentSheet = false
+                activeLegalDocument = LegalDocumentType.PRIVACY_POLICY
+            },
+            onDismiss = { showCookieConsentSheet = false }
+        )
+    }
+
+    activeLegalDocument?.let { docType ->
+        LegalDocumentSheet(
+            document = LegalDocuments.get(docType),
+            onDismiss = { activeLegalDocument = null }
+        )
+    }
+
     val activeAccount = accountUiState.activeAccount
     val isSyncing = accountUiState.syncState is AccountSyncState.Syncing
     val qualityShortLabel = when (uiState.settings.audioQuality) {
@@ -878,6 +930,28 @@ fun SettingsScreen(
                             viewModel.clearCache { onShowMessage("Потоковый кэш очищен") }
                         },
                         modifier = Modifier.testTag("clear_cache_button")
+                    )
+                    SonoraSettingsDivider()
+                    SonoraSettingsActionRow(
+                        title = "Правовая информация",
+                        subtitle = "Условия, политика конфиденциальности и оферта",
+                        valueText = if (uiState.settings.legalTermsAccepted) "Принято" else "Открыть",
+                        icon = SonoraIcons.Shield,
+                        onClick = { showLegalOverviewSheet = true },
+                        modifier = Modifier.testTag("open_legal_overview_button")
+                    )
+                    SonoraSettingsDivider()
+                    SonoraSettingsActionRow(
+                        title = "Настройки cookies",
+                        subtitle = "Управление согласием на функциональные cookies",
+                        valueText = when (uiState.settings.cookieConsentStatus) {
+                            CookieConsentStatus.ACCEPTED -> "Приняты"
+                            CookieConsentStatus.DECLINED -> "Отклонены"
+                            CookieConsentStatus.UNDECIDED -> "Не выбрано"
+                        },
+                        icon = SonoraIcons.Lock,
+                        onClick = { showCookieConsentSheet = true },
+                        modifier = Modifier.testTag("open_cookie_consent_button")
                     )
                 }
             }

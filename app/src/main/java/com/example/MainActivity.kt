@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -35,12 +36,15 @@ import com.example.data.remote.AppUpdateRepository
 import com.example.data.remote.UpdateCheckOutcome
 import com.example.domain.model.AppSettings
 import com.example.domain.model.AppThemeMode
+import com.example.domain.model.CookieConsentStatus
 import com.example.domain.repository.SettingsRepository
+import com.example.ui.legal.LegalConsentStartupFlow
 import com.example.ui.navigation.SonoraNavHost
 import com.example.ui.theme.SonoraTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class PendingSearchRequest(
@@ -68,12 +72,17 @@ class MainActivity : ComponentActivity() {
         lastHandledIntentSignature = savedInstanceState?.getString(KEY_LAST_INTENT_SIG)
         handleIncomingIntent(intent)
         setContent {
-            val appSettings by settingsRepository.settings.collectAsStateWithLifecycle(
-                initialValue = AppSettings()
+            val loadedSettings by settingsRepository.settings.collectAsStateWithLifecycle(
+                initialValue = null
             )
+            val appSettings = loadedSettings ?: AppSettings()
             val pendingSearchRequest by pendingSearchRequestFlow.collectAsStateWithLifecycle()
             var startupAvailableVersion by remember { mutableStateOf<String?>(null) }
             var showNotificationRationale by remember { mutableStateOf(false) }
+            val coroutineScope = rememberCoroutineScope()
+            val legalConsentComplete = loadedSettings != null &&
+                appSettings.legalTermsAccepted &&
+                appSettings.cookieConsentStatus != CookieConsentStatus.UNDECIDED
 
             val isDark = when (appSettings.themeMode) {
                 AppThemeMode.DARK -> true
@@ -111,7 +120,8 @@ class MainActivity : ComponentActivity() {
                     onResult = { }
                 )
 
-                LaunchedEffect(Unit) {
+                LaunchedEffect(legalConsentComplete) {
+                    if (!legalConsentComplete) return@LaunchedEffect
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         val granted = ContextCompat.checkSelfPermission(
                             context,
@@ -193,6 +203,25 @@ class MainActivity : ComponentActivity() {
                     startupUpdateTag = startupAvailableVersion,
                     onConsumeStartupUpdate = { startupAvailableVersion = null }
                 )
+
+                val readySettings = loadedSettings
+                if (readySettings != null &&
+                    (!readySettings.legalTermsAccepted || readySettings.cookieConsentStatus == CookieConsentStatus.UNDECIDED)
+                ) {
+                    LegalConsentStartupFlow(
+                        settings = readySettings,
+                        onAcceptLegalTerms = {
+                            coroutineScope.launch {
+                                settingsRepository.setLegalTermsAccepted(true)
+                            }
+                        },
+                        onCookieDecision = { status ->
+                            coroutineScope.launch {
+                                settingsRepository.setCookieConsentStatus(status)
+                            }
+                        }
+                    )
+                }
             }
         }
     }

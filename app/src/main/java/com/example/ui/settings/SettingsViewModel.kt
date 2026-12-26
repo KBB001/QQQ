@@ -14,6 +14,7 @@ import com.example.domain.model.AppThemeMode
 import com.example.domain.model.AppUpdateInfo
 import com.example.domain.model.AppUpdateUiState
 import com.example.domain.model.AudioQuality
+import com.example.domain.model.CookieConsentStatus
 import com.example.domain.model.PlaybackState
 import com.example.domain.repository.LibraryRepository
 import com.example.domain.repository.SettingsRepository
@@ -151,6 +152,14 @@ class SettingsViewModel @Inject constructor(
             }
             settingsRepository.setAutoDownloadFavoritesWifi(enabled)
         }
+    }
+
+    fun setLegalTermsAccepted(accepted: Boolean) {
+        viewModelScope.launch { settingsRepository.setLegalTermsAccepted(accepted) }
+    }
+
+    fun setCookieConsentStatus(status: CookieConsentStatus) {
+        viewModelScope.launch { settingsRepository.setCookieConsentStatus(status) }
     }
 
     fun startSleepTimer(minutes: Int) = playbackManager.startSleepTimer(minutes)

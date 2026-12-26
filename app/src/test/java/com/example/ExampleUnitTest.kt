@@ -693,6 +693,38 @@ class ExampleUnitTest {
         assertTrue(emptyTaste.topArtists.isEmpty())
     }
 
+    @Test
+    fun appSettings_legalAndCookieConsentDefaults() {
+        val defaults = com.example.domain.model.AppSettings()
+        assertFalse(defaults.legalTermsAccepted)
+        assertEquals(0L, defaults.legalTermsAcceptedAtMs)
+        assertEquals(
+            com.example.domain.model.CookieConsentStatus.UNDECIDED,
+            defaults.cookieConsentStatus
+        )
+        assertEquals(0L, defaults.cookieConsentUpdatedAtMs)
+    }
+
+    @Test
+    fun legalDocuments_containsAllThreeDocumentsWithContent() {
+        val docs = com.example.ui.legal.LegalDocuments.all
+        assertEquals(3, docs.size)
+        assertEquals(
+            listOf(
+                com.example.ui.legal.LegalDocumentType.TERMS_OF_USE,
+                com.example.ui.legal.LegalDocumentType.PRIVACY_POLICY,
+                com.example.ui.legal.LegalDocumentType.PUBLIC_OFFER
+            ),
+            docs.map { it.type }
+        )
+        docs.forEach { doc ->
+            assertTrue(doc.type.title.isNotBlank())
+            assertTrue(doc.summary.isNotBlank())
+            assertTrue(doc.sections.isNotEmpty())
+            assertTrue(doc.sections.all { it.heading.isNotBlank() && it.body.isNotBlank() })
+        }
+    }
+
     private class FakeChain(private val req: okhttp3.Request) : okhttp3.Interceptor.Chain {
         override fun request(): okhttp3.Request = req
         override fun proceed(request: okhttp3.Request): okhttp3.Response {

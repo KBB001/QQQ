@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AppSettings
 import com.example.domain.model.AppThemeMode
 import com.example.domain.model.AudioQuality
+import com.example.domain.model.CookieConsentStatus
 import com.example.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +44,9 @@ class SettingsRepositoryImpl @Inject constructor(
             val theme = prefs[KEY_THEME_MODE]
                 ?.let { name -> AppThemeMode.entries.firstOrNull { it.name == name } }
                 ?: AppThemeMode.DARK
+            val cookieConsent = prefs[KEY_COOKIE_CONSENT_STATUS]
+                ?.let { name -> CookieConsentStatus.entries.firstOrNull { it.name == name } }
+                ?: CookieConsentStatus.UNDECIDED
             AppSettings(
                 audioQuality = quality,
                 themeMode = theme,
@@ -54,7 +58,11 @@ class SettingsRepositoryImpl @Inject constructor(
                 screenSecurityEnabled = prefs[KEY_SCREEN_SECURITY] ?: false,
                 encryptBackupsEnabled = prefs[KEY_ENCRYPT_BACKUPS] ?: true,
                 autoCheckUpdatesEnabled = prefs[KEY_AUTO_CHECK_UPDATES] ?: true,
-                lastUpdateCheckAtMs = prefs[KEY_LAST_UPDATE_CHECK_AT_MS] ?: 0L
+                lastUpdateCheckAtMs = prefs[KEY_LAST_UPDATE_CHECK_AT_MS] ?: 0L,
+                legalTermsAccepted = prefs[KEY_LEGAL_TERMS_ACCEPTED] ?: false,
+                legalTermsAcceptedAtMs = prefs[KEY_LEGAL_TERMS_ACCEPTED_AT_MS] ?: 0L,
+                cookieConsentStatus = cookieConsent,
+                cookieConsentUpdatedAtMs = prefs[KEY_COOKIE_CONSENT_UPDATED_AT_MS] ?: 0L
             )
         }
 
@@ -102,6 +110,20 @@ class SettingsRepositoryImpl @Inject constructor(
         context.settingsDataStore.edit { it[KEY_LAST_UPDATE_CHECK_AT_MS] = timestampMs }
     }
 
+    override suspend fun setLegalTermsAccepted(accepted: Boolean, timestampMs: Long) {
+        context.settingsDataStore.edit {
+            it[KEY_LEGAL_TERMS_ACCEPTED] = accepted
+            it[KEY_LEGAL_TERMS_ACCEPTED_AT_MS] = if (accepted) timestampMs else 0L
+        }
+    }
+
+    override suspend fun setCookieConsentStatus(status: CookieConsentStatus, timestampMs: Long) {
+        context.settingsDataStore.edit {
+            it[KEY_COOKIE_CONSENT_STATUS] = status.name
+            it[KEY_COOKIE_CONSENT_UPDATED_AT_MS] = timestampMs
+        }
+    }
+
     private companion object {
         val KEY_AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -114,5 +136,9 @@ class SettingsRepositoryImpl @Inject constructor(
         val KEY_ENCRYPT_BACKUPS = booleanPreferencesKey("encrypt_backups")
         val KEY_AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val KEY_LAST_UPDATE_CHECK_AT_MS = longPreferencesKey("last_update_check_at_ms")
+        val KEY_LEGAL_TERMS_ACCEPTED = booleanPreferencesKey("legal_terms_accepted")
+        val KEY_LEGAL_TERMS_ACCEPTED_AT_MS = longPreferencesKey("legal_terms_accepted_at_ms")
+        val KEY_COOKIE_CONSENT_STATUS = stringPreferencesKey("cookie_consent_status")
+        val KEY_COOKIE_CONSENT_UPDATED_AT_MS = longPreferencesKey("cookie_consent_updated_at_ms")
     }
 }
