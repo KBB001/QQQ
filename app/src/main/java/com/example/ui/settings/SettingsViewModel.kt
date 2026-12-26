@@ -1,5 +1,6 @@
 package com.example.ui.settings
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.common.FriendlyErrorMapper
@@ -16,6 +17,8 @@ import com.example.domain.model.AppUpdateUiState
 import com.example.domain.model.AudioQuality
 import com.example.domain.model.CookieConsentStatus
 import com.example.domain.model.PlaybackState
+import com.example.domain.recommendation.TasteProfileSnapshot
+import com.example.domain.recommendation.TasteSignalTracker
 import com.example.domain.repository.LibraryRepository
 import com.example.domain.repository.SettingsRepository
 import com.example.domain.repository.YouTubeAccountRepository
@@ -367,4 +370,71 @@ class SettingsViewModel @Inject constructor(
         val favoritesCount: Int,
         val playlistsCount: Int
     )
+}
+
+@Immutable
+data class TasteProfileUiState(
+    val snapshot: TasteProfileSnapshot = TasteProfileSnapshot(),
+    val favoritesCount: Int = 0,
+    val downloadsCount: Int = 0,
+    val historyCount: Int = 0,
+    val isRefreshing: Boolean = false
+)
+
+@HiltViewModel
+class TasteProfileViewModel @Inject constructor(
+    private val tasteSignalTracker: TasteSignalTracker,
+    libraryRepository: LibraryRepository
+) : ViewModel() {
+
+    private val snapshotFlow = MutableStateFlow(TasteProfileSnapshot())
+    private val isRefreshingFlow = MutableStateFlow(false)
+
+    val uiState: StateFlow<TasteProfileUiState> = combine(
+        snapshotFlow,
+        libraryRepository.observeFavoriteIds().map { it.size },
+        libraryRepository.observeDownloadedIds().map { it.size },
+        libraryRepository.observeHistory().map { it.size },
+        isRefreshingFlow
+    ) { snapshot, favs, downloads, history, refreshing ->
+        TasteProfileUiState(
+            snapshot = snapshot,
+            favoritesCount = favs,
+            downloadsCount = downloads,
+            historyCount = history,
+            isRefreshing = refreshing
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = TasteProfileUiState()
+    )
+
+    init {
+        refresh()
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            isRefreshingFlow.value = true
+            try {
+                snapshotFlow.value = tasteSignalTracker.getTasteSnapshot()
+            } finally {
+                isRefreshingFlow.value = false
+            }
+        }
+    }
+
+    fun resetTasteProfile(onDone: () -> Unit) {
+        viewModelScope.launch {
+            isRefreshingFlow.value = true
+            try {
+                tasteSignalTracker.resetAllSignals()
+                snapshotFlow.value = tasteSignalTracker.getTasteSnapshot()
+                onDone()
+            } finally {
+                isRefreshingFlow.value = false
+            }
+        }
+    }
 }
