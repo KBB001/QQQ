@@ -66,7 +66,6 @@ fun AppUpdateScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingInstallFile by remember { mutableStateOf<File?>(null) }
-    var savedMismatchApkName by remember { mutableStateOf<String?>(null) }
     var didAutoCheck by remember { mutableStateOf(false) }
     val isRepoConfigured = remember { viewModel.isUpdateSourceConfigured() }
 
@@ -156,6 +155,7 @@ fun AppUpdateScreen(
                         is AppUpdateUiState.Available -> updateState.info.tagName
                         is AppUpdateUiState.Downloading -> updateState.info.tagName
                         is AppUpdateUiState.ReadyToInstall -> updateState.info.tagName
+                        is AppUpdateUiState.UpToDate -> "v${updateState.currentVersion}"
                         else -> "v${BuildConfig.VERSION_NAME}"
                     }
                     val statusSubtitle = when (updateState) {
@@ -165,6 +165,8 @@ fun AppUpdateScreen(
                             "Текущая сборка ${BuildConfig.VERSION_CODE} • Сборка без привязанного репозитория GitHub"
                         }
                         AppUpdateUiState.Checking -> "Проверка новых релизов на GitHub..."
+                        is AppUpdateUiState.UpToDate -> "Установлена актуальная версия (сборка ${BuildConfig.VERSION_CODE})"
+                        is AppUpdateUiState.CheckFailed -> updateState.message
                         is AppUpdateUiState.Available -> "Доступно обновление приложения Sonora (у вас v${BuildConfig.VERSION_NAME})"
                         is AppUpdateUiState.Downloading -> "Загрузка пакета обновления..."
                         is AppUpdateUiState.ReadyToInstall -> "Пакет ${updateState.info.tagName} загружен и проверен"
@@ -178,10 +180,12 @@ fun AppUpdateScreen(
                     Text(
                         text = statusSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (updateState is AppUpdateUiState.Available || updateState is AppUpdateUiState.ReadyToInstall) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        color = when (updateState) {
+                            is AppUpdateUiState.Available,
+                            is AppUpdateUiState.ReadyToInstall,
+                            is AppUpdateUiState.UpToDate -> MaterialTheme.colorScheme.primary
+                            is AppUpdateUiState.CheckFailed -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
 
@@ -251,6 +255,7 @@ fun AppUpdateScreen(
                         val hasConflict = compatibility is ApkInstallCompatibility.SignatureMismatch ||
                             compatibility is ApkInstallCompatibility.VersionDowngrade ||
                             compatibility is ApkInstallCompatibility.PackageMismatch
+                        val savedName = updateState.savedToDownloadsName
 
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (compatibility is ApkInstallCompatibility.SignatureMismatch) {
@@ -265,7 +270,7 @@ fun AppUpdateScreen(
                                             color = MaterialTheme.colorScheme.error
                                         )
                                         Text(
-                                            text = "Установлено: ${compatibility.installedCertFingerprint.ifBlank { "неизвестно" }} • Новый APK: ${compatibility.archiveCertFingerprint.ifBlank { "неизвестно" }}.\nAndroid не позволит установить обновление поверх другого ключа («Приложение не установлено»). Сохраните APK и бэкап, удалите старую версию и установите файл — все следующие релизы будут ставиться напрямую.",
+                                            text = "Установлено: ${compatibility.installedCertFingerprint.ifBlank { "неизвестно" }} • Новый APK: ${compatibility.archiveCertFingerprint.ifBlank { "неизвестно" }}.\nAndroid запрещает обновлять приложение поверх другого ключа.\n\n1. Сохраните APK и бэкап медиатеки.\n2. Удалите старую версию Sonora.\n3. Откройте папку «Загрузки», установите APK и восстановите бэкап — следующие релизы будут ставиться напрямую.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -283,7 +288,7 @@ fun AppUpdateScreen(
                                             color = MaterialTheme.colorScheme.error
                                         )
                                         Text(
-                                            text = "Установлен build ${compatibility.installedVersionCode}, в пакете ${compatibility.archiveVersionCode}. Для установки без ошибки сначала сохраните копию медиатеки и удалите текущую сборку.",
+                                            text = "Установлен build ${compatibility.installedVersionCode}, в пакете ${compatibility.archiveVersionCode}.\n\n1. Сохраните APK и бэкап медиатеки.\n2. Удалите текущую сборку.\n3. Установите файл из папки «Загрузки».",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -315,11 +320,11 @@ fun AppUpdateScreen(
                                 ) {
                                     Text("Установить обновление", fontWeight = FontWeight.Bold)
                                 }
-                            } else {
-                                if (savedMismatchApkName != null) {
+                            } else if (compatibility !is ApkInstallCompatibility.PackageMismatch) {
+                                if (savedName != null) {
                                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                                         Text(
-                                            text = "APK «$savedMismatchApkName» и резервная копия сохранены в Загрузки. Удалите текущую версию и откройте скачанный APK.",
+                                            text = "Готово: «$savedName» и бэкап сохранены в «Загрузки». Удалите старую сборку и откройте сохранённый APK.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.padding(14.dp)
@@ -327,10 +332,15 @@ fun AppUpdateScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            runCatching {
-                                                context.startActivity(ApkInstaller.createAppDetailsSettingsIntent(context))
-                                            }.onFailure {
-                                                onShowMessage("Откройте Настройки → Приложения → Sonora → Удалить")
+                                            val directDelete = runCatching {
+                                                context.startActivity(ApkInstaller.createUninstallIntent(context))
+                                            }
+                                            if (directDelete.isFailure) {
+                                                runCatching {
+                                                    context.startActivity(ApkInstaller.createAppDetailsSettingsIntent(context))
+                                                }.onFailure {
+                                                    onShowMessage("Откройте Настройки → Приложения → Sonora → Удалить")
+                                                }
                                             }
                                         },
                                         shape = CircleShape,
@@ -343,7 +353,23 @@ fun AppUpdateScreen(
                                             .height(50.dp)
                                             .testTag("update_uninstall_old_button")
                                     ) {
-                                        Text("Удалить старую версию", fontWeight = FontWeight.Bold)
+                                        Text("2. Удалить старую версию", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(ApkInstaller.createViewDownloadsIntent())
+                                            }.onFailure {
+                                                onShowMessage("Откройте «Файлы» → Загрузки → $savedName")
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("update_open_downloads_button")
+                                    ) {
+                                        Text("3. Открыть Загрузки", fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
                                     Button(
@@ -360,8 +386,8 @@ fun AppUpdateScreen(
                                                         displayName = displayName
                                                     )
                                                 }
-                                                res.onSuccess {
-                                                    savedMismatchApkName = it
+                                                res.onSuccess { savedFileName ->
+                                                    viewModel.markUpdateSavedToDownloads(savedFileName)
                                                     if (backupRes.isSuccess) {
                                                         onShowMessage("Бэкап и APK сохранены в Загрузки")
                                                     } else {
@@ -382,22 +408,7 @@ fun AppUpdateScreen(
                                             .height(50.dp)
                                             .testTag("update_save_downloads_button")
                                     ) {
-                                        Text("Сохранить APK и бэкап", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-
-                                if (compatibility is ApkInstallCompatibility.SignatureMismatch ||
-                                    compatibility is ApkInstallCompatibility.VersionDowngrade
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { triggerInstall(updateState.apkFile, bypassCompatibility = true) },
-                                        shape = CircleShape,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("update_force_install_apk_button")
-                                    ) {
-                                        Text("Всё равно открыть установщик", fontWeight = FontWeight.SemiBold)
+                                        Text("1. Сохранить APK и бэкап", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -407,7 +418,6 @@ fun AppUpdateScreen(
                     is AppUpdateUiState.Available -> {
                         Button(
                             onClick = {
-                                savedMismatchApkName = null
                                 viewModel.startUpdateDownload(
                                     info = updateState.info,
                                     onReadyToInstall = { downloadedFile ->
@@ -427,7 +437,8 @@ fun AppUpdateScreen(
                                             }
                                         }
                                     },
-                                    onError = onShowMessage
+                                    onError = onShowMessage,
+                                    onBackupWarning = onShowMessage
                                 )
                             },
                             shape = CircleShape,
@@ -441,6 +452,60 @@ fun AppUpdateScreen(
                                 .testTag("update_download_install_button")
                         ) {
                             Text("Установить обновление", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    is AppUpdateUiState.UpToDate -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SonoraCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "У вас уже установлена последняя версия Sonora (${updateState.currentVersion}).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.checkForUpdates(onShowMessage, silentIfUpToDate = false) },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("update_screen_recheck_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Проверить снова", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    is AppUpdateUiState.CheckFailed -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SonoraCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = updateState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                            Button(
+                                onClick = { viewModel.checkForUpdates(onShowMessage, silentIfUpToDate = false) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("update_screen_retry_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Повторить проверку", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -568,11 +633,16 @@ internal fun formatReleaseNotes(rawNotes: String): List<Pair<String, String>> {
     if (cleanedLines.isEmpty()) {
         return listOf("Обновление" to "Улучшения стабильности и безопасности приложения")
     }
-    return cleanedLines.mapIndexed { idx, line ->
+    val mapped = cleanedLines.mapIndexed { idx, line ->
         if (line.startsWith("Сравнение версий:")) {
             "История" to line.removePrefix("Сравнение версий:").trim()
         } else {
             "Изменение ${idx + 1}" to line
         }
+    }
+    return if (mapped.size == 1 && mapped.first().first == "История") {
+        mapped + ("Состав релиза" to "Обновления функций, рекомендаций вайба и стабильности работы")
+    } else {
+        mapped
     }
 }

@@ -446,7 +446,8 @@ fun HomeScreen(
                         }
                     }
 
-                    if (discoverSuccess?.isOfflineFallback == true && !discoverSuccess.subtitle.isNullOrBlank()) {
+                    val vibeSubtitle = discoverSuccess?.subtitle?.takeIf { it.isNotBlank() }
+                    if (vibeSubtitle != null) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -462,15 +463,21 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = SonoraIcons.DownloadDone,
+                                    imageVector = if (discoverSuccess.isOfflineFallback) {
+                                        SonoraIcons.DownloadDone
+                                    } else {
+                                        SonoraIcons.GraphicEq
+                                    },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = discoverSuccess.subtitle,
+                                    text = vibeSubtitle,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

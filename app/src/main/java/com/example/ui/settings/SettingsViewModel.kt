@@ -282,11 +282,16 @@ class SettingsViewModel @Inject constructor(
             settingsRepository.setLastUpdateCheckAtMs(System.currentTimeMillis())
             when (val outcome = appUpdateRepository.checkForUpdate()) {
                 is UpdateCheckOutcome.UpdateAvailable -> {
-                    updateStateFlow.value = AppUpdateUiState.Available(outcome.info)
+                    val cachedApk = appUpdateRepository.findCachedValidApk(outcome.info)
+                    updateStateFlow.value = if (cachedApk != null) {
+                        AppUpdateUiState.ReadyToInstall(outcome.info, cachedApk)
+                    } else {
+                        AppUpdateUiState.Available(outcome.info)
+                    }
                 }
 
                 is UpdateCheckOutcome.UpToDate -> {
-                    updateStateFlow.value = AppUpdateUiState.Idle
+                    updateStateFlow.value = AppUpdateUiState.UpToDate(outcome.currentVersion)
                     if (!silentIfUpToDate) {
                         onMessage("Установлена актуальная версия (${outcome.currentVersion})")
                     }
@@ -300,13 +305,20 @@ class SettingsViewModel @Inject constructor(
                 }
 
                 is UpdateCheckOutcome.Failure -> {
-                    updateStateFlow.value = AppUpdateUiState.Idle
                     if (!silentIfUpToDate) {
+                        updateStateFlow.value = AppUpdateUiState.CheckFailed(outcome.message)
                         onMessage(outcome.message)
+                    } else {
+                        updateStateFlow.value = AppUpdateUiState.Idle
                     }
                 }
             }
         }
+    }
+
+    fun markUpdateSavedToDownloads(displayName: String) {
+        val current = updateStateFlow.value as? AppUpdateUiState.ReadyToInstall ?: return
+        updateStateFlow.value = current.copy(savedToDownloadsName = displayName)
     }
 
     fun startUpdateDownload(

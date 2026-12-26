@@ -725,6 +725,53 @@ class ExampleUnitTest {
         }
     }
 
+    @Test
+    fun vibeRecommendationFilters_rejectCompilationMixesAndExtractPerformer() {
+        val profiler = com.example.domain.recommendation.TrackMoodProfiler()
+        val mix2Hours = com.example.domain.model.Track(
+            id = "mix_1",
+            title = "Top 20 Pop Songs 2027 - Bruno Mars, Lady Gaga",
+            artist = "Slow Acoustic",
+            durationSeconds = 8049,
+            thumbnailUrl = ""
+        )
+        val longTitleMix = com.example.domain.model.Track(
+            id = "mix_2",
+            title = "Best of 2010s Pop & Dance Mix | Ultimate Nonstop",
+            artist = "DJ Mix",
+            durationSeconds = 420,
+            thumbnailUrl = ""
+        )
+        val realKzTrack = com.example.domain.model.Track(
+            id = "kz_1",
+            title = "Ұланғасыр Қами - Жылама (Official Audio)",
+            artist = "AGUGAI",
+            durationSeconds = 218,
+            thumbnailUrl = ""
+        )
+
+        assertTrue(profiler.isCompilationMix(mix2Hours))
+        assertTrue(profiler.isCompilationMix(longTitleMix))
+        assertFalse(profiler.isCompilationMix(realKzTrack))
+        assertEquals("Ұланғасыр Қами", profiler.extractPerformerLabel(realKzTrack))
+        assertTrue(profiler.buildSeedDiscoveryQuery(realKzTrack, 0).contains("Ұланғасыр Қами"))
+
+        val filtered = listOf(mix2Hours, realKzTrack, longTitleMix).filterNot {
+            profiler.isCompilationMix(it)
+        }
+        assertEquals(listOf(realKzTrack), filtered)
+    }
+
+    @Test
+    fun releaseNotesFormatter_enrichesCompareOnlyChangelog() {
+        val compareOnly = "**Full Changelog**: https://github.com/KBB001/QQQ/compare/v1.0.6...v1.0.9"
+        val formatted = com.example.ui.settings.formatReleaseNotes(compareOnly)
+        assertEquals(2, formatted.size)
+        assertEquals("История", formatted[0].first)
+        assertEquals("v1.0.6 → v1.0.9", formatted[0].second)
+        assertEquals("Состав релиза", formatted[1].first)
+    }
+
     private class FakeChain(private val req: okhttp3.Request) : okhttp3.Interceptor.Chain {
         override fun request(): okhttp3.Request = req
         override fun proceed(request: okhttp3.Request): okhttp3.Response {

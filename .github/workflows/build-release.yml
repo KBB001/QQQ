@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -55,12 +57,8 @@ jobs:
           V_MAJ=${V_MAJ:-1}
           V_MIN=${V_MIN:-0}
           V_PAT=${V_PAT:-0}
-          SEMVER_CODE=$(( 10#$V_MAJ * 100000 + 10#$V_MIN * 1000 + 10#$V_PAT * 10 ))
-          if [ "$SEMVER_CODE" -ge "${GITHUB_RUN_NUMBER}" ]; then
-            MONOTONIC_VCODE=$(( SEMVER_CODE + (10#${GITHUB_RUN_NUMBER} % 10) ))
-          else
-            MONOTONIC_VCODE="${GITHUB_RUN_NUMBER}"
-          fi
+          SEMVER_CODE=$(( 10#$V_MAJ * 1000000 + 10#$V_MIN * 10000 + 10#$V_PAT * 100 ))
+          MONOTONIC_VCODE=$(( SEMVER_CODE + (10#${GITHUB_RUN_NUMBER} % 100) ))
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
           echo "version_code=${MONOTONIC_VCODE}" >> "$GITHUB_OUTPUT"
@@ -158,11 +156,25 @@ jobs:
             "$APKSIGNER" verify --print-certs "$OUT_APK" || true
           fi
 
+          APK_SHA256=$(awk '{print $1}' "${OUT_APK}.sha256")
+          PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${{ steps.version.outputs.tag }}$" | head -n 1 || true)
+          {
+            echo "## Изменения в ${{ steps.version.outputs.tag }}"
+            if [ -n "$PREV_TAG" ]; then
+              git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"* %s" -n 12 || true
+            else
+              git log --no-merges --pretty=format:"* %s" -n 10 || true
+            fi
+            echo ""
+            echo "SHA-256: \`${APK_SHA256}\`"
+          } > release-assets/RELEASE_NOTES.md
+
       - name: Create GitHub Release & Upload APK
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: "Sonora ${{ steps.version.outputs.tag }}"
+          body_path: release-assets/RELEASE_NOTES.md
           generate_release_notes: true
           draft: false
           prerelease: false

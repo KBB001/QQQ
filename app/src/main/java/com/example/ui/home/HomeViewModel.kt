@@ -83,15 +83,63 @@ data class HomeUiState(
         )
 
         fun toSearchQuery(mood: String): String = when (mood) {
-            "Топ-чарты" -> "Top Hits Mix music audio"
+            "Топ-чарты" -> "популярные хиты песни официальное аудио"
             "Lo-Fi биты" -> "Lo-Fi Beats chillhop music"
-            "Synthwave" -> "Synthwave retrowave music"
-            "Акустика" -> "Acoustic Chill indie guitar music"
-            "Глубокий фокус" -> "Deep Focus ambient instrumental music"
-            "Электроника" -> "Electronic dance chill house music"
-            "Инди-рок" -> "Indie Rock alternative music"
-            "Джаз" -> "Smooth Jazz cafe piano music"
-            else -> "$mood music audio"
+            "Synthwave" -> "Synthwave retrowave track audio"
+            "Акустика" -> "Acoustic Chill indie guitar song"
+            "Глубокий фокус" -> "Deep Focus ambient instrumental track"
+            "Электроника" -> "Electronic dance chill house song"
+            "Инди-рок" -> "Indie Rock alternative song"
+            "Джаз" -> "Smooth Jazz cafe piano track"
+            else -> "$mood музыка аудио"
+        }
+
+        fun moodQueryForVariant(mood: String, variantIndex: Int): String {
+            if (variantIndex <= 0) return toSearchQuery(mood)
+            val variants = when (mood) {
+                "Топ-чарты" -> listOf(
+                    "популярные хиты песни официальное аудио",
+                    "новинки музыки 2025 2026 треки",
+                    "топ чарт песни слушать аудио"
+                )
+                "Lo-Fi биты" -> listOf(
+                    "Lo-Fi Beats chillhop music",
+                    "lofi hip hop study beats track",
+                    "chill beats instrumental audio"
+                )
+                "Synthwave" -> listOf(
+                    "Synthwave retrowave track audio",
+                    "outrun darksynth electronic song",
+                    "midnight synthwave retrowave"
+                )
+                "Акустика" -> listOf(
+                    "Acoustic Chill indie guitar song",
+                    "акустические песни под гитару",
+                    "unplugged indie acoustic track"
+                )
+                "Глубокий фокус" -> listOf(
+                    "Deep Focus ambient instrumental track",
+                    "ambient study concentration music",
+                    "спокойный эмбиент для работы"
+                )
+                "Электроника" -> listOf(
+                    "Electronic dance chill house song",
+                    "melodic house electronic track",
+                    "клубная электроника треки аудио"
+                )
+                "Инди-рок" -> listOf(
+                    "Indie Rock alternative song",
+                    "альтернативный инди рок треки",
+                    "modern indie rock official audio"
+                )
+                "Джаз" -> listOf(
+                    "Smooth Jazz cafe piano track",
+                    "relaxing jazz saxophone trio",
+                    "вечерний джаз инструментал"
+                )
+                else -> listOf(toSearchQuery(mood))
+            }
+            return variants[variantIndex % variants.size]
         }
     }
 }
@@ -116,6 +164,7 @@ class HomeViewModel @Inject constructor(
     private val isRefreshing = MutableStateFlow(false)
 
     private val moodTrackCache = ConcurrentHashMap<String, DiscoverUiState.Success>()
+    private val refreshGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private var discoverJob: Job? = null
     private var refreshJob: Job? = null
 
@@ -258,6 +307,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun retryDiscover() {
+        refreshGeneration.incrementAndGet()
         loadMoodTracks(selectedMood.value, forceRefresh = true)
     }
 
@@ -267,14 +317,15 @@ class HomeViewModel @Inject constructor(
             isRefreshing.value = true
             try {
                 moodTrackCache.clear()
+                val variant = refreshGeneration.incrementAndGet()
                 val activeMood = selectedMood.value
                 coroutineScope {
                     val mixJob = if (activeMood != HomeUiState.MOOD_FOR_YOU) {
-                        async { fetchForYouState() }
+                        async { fetchForYouState(variant) }
                     } else {
                         null
                     }
-                    val activeResult = fetchMoodState(activeMood)
+                    val activeResult = fetchMoodState(activeMood, variant)
                     discoverState.value = activeResult
                     if (activeMood == HomeUiState.MOOD_FOR_YOU && activeResult is DiscoverUiState.Success) {
                         moodTrackCache[HomeUiState.MOOD_FOR_YOU] = activeResult
@@ -307,7 +358,8 @@ class HomeViewModel @Inject constructor(
         discoverJob?.cancel()
         discoverJob = viewModelScope.launch {
             discoverState.value = DiscoverUiState.Loading
-            val resolvedState = fetchMoodState(mood)
+            val variant = refreshGeneration.get()
+            val resolvedState = fetchMoodState(mood, variant)
             discoverState.value = resolvedState
             if (resolvedState is DiscoverUiState.Success) {
                 moodTrackCache[mood] = resolvedState
@@ -318,19 +370,22 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun fetchMoodState(mood: String): DiscoverUiState {
+    private suspend fun fetchMoodState(mood: String, variantIndex: Int = 0): DiscoverUiState {
         return if (mood == HomeUiState.MOOD_FOR_YOU) {
-            fetchForYouState()
+            fetchForYouState(variantIndex)
         } else {
-            fetchCuratedMoodState(mood)
+            fetchCuratedMoodState(mood, variantIndex)
         }
     }
 
-    private suspend fun fetchForYouState(): DiscoverUiState {
+    private suspend fun fetchForYouState(variantIndex: Int = 0): DiscoverUiState {
         tasteSignalTracker.ensureHydrated()
         val favorites = runCatching { libraryRepository.observeFavorites().first() }.getOrDefault(emptyList())
         val history = runCatching { libraryRepository.observeHistory().first() }.getOrDefault(emptyList())
         val downloads = runCatching { libraryRepository.observeDownloadedTracks().first() }.getOrDefault(emptyList())
+        val playlistTracks = runCatching {
+            libraryRepository.getAllPlaylistsWithTracks().flatMap { it.second }
+        }.getOrDefault(emptyList())
 
         if (!networkMonitor.isOnline.value) {
             return if (downloads.isNotEmpty()) {
@@ -340,53 +395,142 @@ class HomeViewModel @Inject constructor(
             }
         }
 
-        val candidates = LinkedHashMap<String, Track>()
-        val seedTrack = favorites.firstOrNull() ?: history.firstOrNull()
-        val preferredMood = tasteSignalTracker.topPreferredMood()
+        val distinctSeeds = buildList {
+            addAll(history.take(10))
+            addAll(favorites.take(10))
+            addAll(playlistTracks.take(12))
+        }.distinctBy { it.id }
 
-        if (seedTrack != null) {
-            val smartTracks = runCatching {
-                smartRecommendationEngine.generateNextQueueTracks(
-                    seedTrack = seedTrack,
-                    targetCount = 15,
-                    excludeIds = emptySet()
-                )
-            }.getOrDefault(emptyList())
-            smartTracks.forEach { candidates.putIfAbsent(it.id, it) }
+        val rotatedSeeds = if (distinctSeeds.size > 1 && variantIndex > 0) {
+            val shift = variantIndex % distinctSeeds.size
+            distinctSeeds.drop(shift) + distinctSeeds.take(shift)
+        } else {
+            distinctSeeds
         }
 
-        if (candidates.size < 12) {
-            val fallbackQuery = if (preferredMood != null) {
-                moodProfiler.searchQueryForMood(preferredMood)
-            } else {
-                HomeUiState.toSearchQuery("Топ-чарты")
-            }
-            val searchResult = youTubeRepository.searchTracks(fallbackQuery)
-            if (searchResult.isFailure && candidates.isEmpty()) {
-                val error = searchResult.exceptionOrNull()
-                if (downloads.isNotEmpty()) {
-                    return buildOfflineDiscoverState(HomeUiState.MOOD_FOR_YOU, downloads)
+        val primarySeed = rotatedSeeds.firstOrNull()
+        val secondarySeeds = rotatedSeeds
+            .drop(1)
+            .distinctBy { moodProfiler.extractPerformerLabel(it).lowercase() }
+            .take(2)
+
+        val candidates = LinkedHashMap<String, Track>()
+        val preferredMood = tasteSignalTracker.topPreferredMood()
+        val recentTopIds = history.take(4).map { it.id }.toSet()
+
+        if (primarySeed != null) {
+            coroutineScope {
+                val primaryJob = async {
+                    runCatching {
+                        smartRecommendationEngine.generateNextQueueTracks(
+                            seedTrack = primarySeed,
+                            targetCount = 12,
+                            excludeIds = recentTopIds
+                        )
+                    }.getOrDefault(emptyList())
                 }
-                return DiscoverUiState.Error(
-                    FriendlyErrorMapper.map(
-                        error ?: IllegalStateException("Network error"),
-                        "Не удалось подключиться к YouTube."
-                    )
-                )
+                val secondaryRelatedJobs = secondarySeeds.map { seed ->
+                    async {
+                        runCatching {
+                            youTubeRepository.getRelatedTracks(seed.id).getOrDefault(emptyList())
+                        }.getOrDefault(emptyList())
+                    }
+                }
+                val artistQueryJobs = (listOf(primarySeed) + secondarySeeds)
+                    .distinctBy { moodProfiler.extractPerformerLabel(it).lowercase() }
+                    .take(2)
+                    .mapIndexed { idx, seed ->
+                        async {
+                            val query = moodProfiler.buildSeedDiscoveryQuery(seed, variantIndex + idx)
+                            youTubeRepository.searchTracks(query).getOrDefault(emptyList())
+                        }
+                    }
+
+                smartRecommendationEngine.filterRealTracks(primaryJob.await()).forEach { track ->
+                    candidates.putIfAbsent(track.id, track)
+                }
+                secondaryRelatedJobs.forEach { job ->
+                    smartRecommendationEngine.filterRealTracks(job.await()).forEach { track ->
+                        if (track.id !in recentTopIds) {
+                            candidates.putIfAbsent(track.id, track)
+                        }
+                    }
+                }
+                artistQueryJobs.forEach { job ->
+                    smartRecommendationEngine.filterRealTracks(job.await()).forEach { track ->
+                        if (track.id !in recentTopIds) {
+                            candidates.putIfAbsent(track.id, track)
+                        }
+                    }
+                }
             }
-            searchResult.getOrDefault(emptyList()).forEach { track ->
+        }
+
+        // Only query a broader mood or chart fallback if user has no personal seeds or too few tracks
+        if (candidates.size < 8) {
+            val fallbackQuery = when {
+                preferredMood != null && preferredMood != com.example.domain.model.MoodCategory.GENERAL ->
+                    moodProfiler.searchQueryForMood(preferredMood)
+                primarySeed == null -> HomeUiState.moodQueryForVariant("Топ-чарты", variantIndex)
+                else -> null
+            }
+            if (fallbackQuery != null) {
+                val searchResult = youTubeRepository.searchTracks(fallbackQuery)
+                if (searchResult.isFailure && candidates.isEmpty()) {
+                    val error = searchResult.exceptionOrNull()
+                    if (downloads.isNotEmpty()) {
+                        return buildOfflineDiscoverState(HomeUiState.MOOD_FOR_YOU, downloads)
+                    }
+                    return DiscoverUiState.Error(
+                        FriendlyErrorMapper.map(
+                            error ?: IllegalStateException("Network error"),
+                            "Не удалось подключиться к YouTube."
+                        )
+                    )
+                }
+                smartRecommendationEngine.filterRealTracks(searchResult.getOrDefault(emptyList()))
+                    .forEach { track -> candidates.putIfAbsent(track.id, track) }
+            }
+        }
+
+        // If network discovery still yielded very little, supplement from user's library taste pool
+        if (candidates.size < 6 && rotatedSeeds.isNotEmpty()) {
+            rotatedSeeds.filterNot { it.id in recentTopIds }.forEach { track ->
                 candidates.putIfAbsent(track.id, track)
             }
         }
 
-        val ranked = candidates.values
-            .take(18)
+        val cleanPool = smartRecommendationEngine.filterRealTracks(candidates.values.toList())
+        val seedProfile = primarySeed?.let { moodProfiler.profile(it) }
+        val rankedRaw = cleanPool
             .withIndex()
             .sortedByDescending { (idx, track) ->
-                val relevanceScore = (18 - idx) * 0.045f
-                relevanceScore + tasteSignalTracker.getPersonalAffinityBonus(track)
+                val relevanceScore = (cleanPool.size - idx).coerceAtLeast(0) * 0.03f
+                val moodMatch = if (seedProfile != null) {
+                    moodProfiler.similarityScore(seedProfile, moodProfiler.profile(track)) * 0.55f
+                } else {
+                    0f
+                }
+                val freshnessBoost = if (track.id !in recentTopIds) 0.2f else -0.25f
+                relevanceScore + moodMatch + tasteSignalTracker.getPersonalAffinityBonus(track) + freshnessBoost
             }
             .map { it.value }
+
+        // Keep performer variety balanced so a single artist doesn't dominate all slots
+        val performerCounts = HashMap<String, Int>()
+        val diversified = mutableListOf<Track>()
+        val overflow = mutableListOf<Track>()
+        for (track in rankedRaw) {
+            val performerKey = moodProfiler.extractPerformerLabel(track).lowercase()
+            val count = performerCounts[performerKey] ?: 0
+            if (count < 3) {
+                performerCounts[performerKey] = count + 1
+                diversified += track
+            } else {
+                overflow += track
+            }
+        }
+        val ranked = (diversified + overflow).take(18)
 
         if (ranked.isEmpty()) {
             return if (downloads.isNotEmpty()) {
@@ -396,10 +540,14 @@ class HomeViewModel @Inject constructor(
             }
         }
 
+        val primaryPerformer = primarySeed?.let { moodProfiler.extractPerformerLabel(it) }
         val mixSummary = when {
-            seedTrack != null -> "В стиле ${seedTrack.artist} • ${DurationFormatter.formatTrackCount(ranked.size)}"
-            preferredMood != null -> "Персональный микс • ${DurationFormatter.formatTrackCount(ranked.size)}"
-            else -> "Подборка дня • ${DurationFormatter.formatTrackCount(ranked.size)}"
+            !primaryPerformer.isNullOrBlank() ->
+                "В стиле $primaryPerformer • ${DurationFormatter.formatTrackCount(ranked.size)}"
+            preferredMood != null ->
+                "Персональный микс • ${DurationFormatter.formatTrackCount(ranked.size)}"
+            else ->
+                "Подборка дня • ${DurationFormatter.formatTrackCount(ranked.size)}"
         }
         dailyMixSubtitle.value = mixSummary
         dailyMixTracks.value = ranked
@@ -411,7 +559,7 @@ class HomeViewModel @Inject constructor(
         )
     }
 
-    private suspend fun fetchCuratedMoodState(mood: String): DiscoverUiState {
+    private suspend fun fetchCuratedMoodState(mood: String, variantIndex: Int = 0): DiscoverUiState {
         val downloads = runCatching { libraryRepository.observeDownloadedTracks().first() }.getOrDefault(emptyList())
 
         if (!networkMonitor.isOnline.value) {
@@ -423,11 +571,13 @@ class HomeViewModel @Inject constructor(
         }
 
         return try {
-            val result = youTubeRepository.searchTracks(HomeUiState.toSearchQuery(mood))
+            val query = HomeUiState.moodQueryForVariant(mood, variantIndex)
+            val result = youTubeRepository.searchTracks(query)
             result.fold(
                 onSuccess = { tracks ->
                     tasteSignalTracker.ensureHydrated()
-                    val ranked = tracks.take(16)
+                    val cleanTracks = smartRecommendationEngine.filterRealTracks(tracks)
+                    val ranked = cleanTracks.take(16)
                         .withIndex()
                         .sortedByDescending { (idx, track) ->
                             val relevanceScore = (16 - idx) * 0.05f
@@ -438,7 +588,11 @@ class HomeViewModel @Inject constructor(
                     if (ranked.isEmpty()) {
                         DiscoverUiState.Empty(mood)
                     } else {
-                        DiscoverUiState.Success(tracks = ranked, isOfflineFallback = false)
+                        DiscoverUiState.Success(
+                            tracks = ranked,
+                            isOfflineFallback = false,
+                            subtitle = "$mood • ${DurationFormatter.formatTrackCount(ranked.size)}"
+                        )
                     }
                 },
                 onFailure = { error ->

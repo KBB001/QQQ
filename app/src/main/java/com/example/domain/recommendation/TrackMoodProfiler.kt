@@ -94,14 +94,45 @@ class TrackMoodProfiler @Inject constructor() {
     }
 
     fun searchQueryForMood(mood: MoodCategory): String = when (mood) {
-        MoodCategory.ENERGETIC -> "upbeat electronic dance hits music audio"
-        MoodCategory.WORKOUT_DRIVE -> "workout phonk energetic bass music audio"
+        MoodCategory.ENERGETIC -> "upbeat electronic dance hits audio"
+        MoodCategory.WORKOUT_DRIVE -> "workout phonk energetic bass audio"
         MoodCategory.CHILL_FOCUS -> "lofi chillhop study focus beats audio"
-        MoodCategory.NIGHT_SYNTH -> "synthwave retrowave midnight electronic music"
-        MoodCategory.ACOUSTIC_CALM -> "acoustic indie chill guitar mellow music"
-        MoodCategory.MELANCHOLIC -> "emotional ambient indie ballad slowed music"
-        MoodCategory.JAZZ_LOUNGE -> "smooth jazz cafe lounge instrumental music"
-        MoodCategory.GENERAL -> "popular music mix audio"
+        MoodCategory.NIGHT_SYNTH -> "synthwave retrowave midnight electronic"
+        MoodCategory.ACOUSTIC_CALM -> "acoustic indie chill guitar mellow"
+        MoodCategory.MELANCHOLIC -> "emotional ambient indie ballad slowed"
+        MoodCategory.JAZZ_LOUNGE -> "smooth jazz cafe lounge instrumental"
+        MoodCategory.GENERAL -> "популярные песни официальное аудио"
+    }
+
+    fun isCompilationMix(track: Track): Boolean {
+        if (track.durationSeconds > MAX_SINGLE_TRACK_DURATION_SEC) return true
+        return COMPILATION_TITLE_REGEX.containsMatchIn(track.title)
+    }
+
+    fun extractPerformerLabel(track: Track): String {
+        val rawTitle = track.title.trim()
+        val splitDash = rawTitle.split(" - ", " — ", " – ", limit = 2)
+        if (splitDash.size == 2) {
+            val leftPart = splitDash[0].trim()
+            if (leftPart.length in 2..42 && !leftPart.contains("top ", ignoreCase = true)) {
+                return leftPart
+            }
+        }
+        val cleanArtist = track.artist
+            .replace(ARTIST_SUFFIX_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+        return cleanArtist.ifBlank { rawTitle.take(36) }
+    }
+
+    fun buildSeedDiscoveryQuery(track: Track, variantIndex: Int = 0): String {
+        val performer = extractPerformerLabel(track)
+        val suffix = when (variantIndex % 3) {
+            0 -> "песни"
+            1 -> "лучшие треки"
+            else -> "музыка аудио"
+        }
+        return if (performer.isNotBlank()) "$performer $suffix" else searchQueryForMood(MoodCategory.GENERAL)
     }
 
     fun contrastingMoodsFor(rejectedMood: MoodCategory): List<MoodCategory> = when (rejectedMood) {
@@ -173,6 +204,10 @@ class TrackMoodProfiler @Inject constructor() {
     }
 
     private companion object {
+        const val MAX_SINGLE_TRACK_DURATION_SEC = 900L
+        val COMPILATION_TITLE_REGEX = Regex(
+            "(?i)(?:\\b(?:1|2|3|4|5)\\s*hours?\\b|\\bhour\\s+mix\\b|\\bmegamix\\b|\\bnon[-\\s]?stop\\b|\\btop\\s+\\d+\\s+(?:pop|hits|songs)\\b|\\btop\\s+hits\\s+20\\d{2}\\b|\\bbest\\s+(?:of\\s+20\\d{2}s?|afrobeats|pop\\s*&\\s*dance)\\s+mix\\b|\\bfull\\s+album\\b|\\b\\d+\\s*час(?:а|ов)?\\b)"
+        )
         val TOKEN_SPLIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
         val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}]+")
         val MULTI_SPACE_REGEX = Regex("\\s+")

@@ -31,6 +31,12 @@ class SmartRecommendationEngine @Inject constructor(
 
     fun sessionHeardCount(): Int = sessionHeardIds.size
 
+    fun filterRealTracks(tracks: List<Track>): List<Track> {
+        if (tracks.isEmpty()) return emptyList()
+        val nonMixes = tracks.filterNot { moodProfiler.isCompilationMix(it) }
+        return nonMixes.ifEmpty { tracks }
+    }
+
     suspend fun generateNextQueueTracks(
         seedTrack: Track,
         targetCount: Int = 12,
@@ -46,7 +52,9 @@ class SmartRecommendationEngine @Inject constructor(
         blockedIds.add(seedTrack.id)
 
         val candidates = LinkedHashMap<String, Track>()
-        val related = youTubeRepository.getRelatedTracks(seedTrack.id).getOrDefault(emptyList())
+        val related = filterRealTracks(
+            youTubeRepository.getRelatedTracks(seedTrack.id).getOrDefault(emptyList())
+        )
         related.forEach { track ->
             if (track.id.isNotBlank() && track.id !in blockedIds) {
                 candidates.putIfAbsent(track.id, track)
@@ -57,7 +65,20 @@ class SmartRecommendationEngine @Inject constructor(
         val skippedProfiles = recentSkippedTracks.map { moodProfiler.profile(it) }
         val rejectedMoods = skippedProfiles.map { it.mood }.toSet()
 
-        // If related pool is small or user skipped recent mood 2+ times, enrich via targeted mood search
+        // When related pool is sparse, enrich first by seed performer/artist, then by mood search
+        if (candidates.size < targetCount && skippedProfiles.size < 2) {
+            val artistQuery = moodProfiler.buildSeedDiscoveryQuery(seedTrack)
+            val artistTracks = filterRealTracks(
+                youTubeRepository.searchTracks(artistQuery).getOrDefault(emptyList())
+            )
+            artistTracks.forEach { track ->
+                if (track.id.isNotBlank() && track.id !in blockedIds) {
+                    candidates.putIfAbsent(track.id, track)
+                }
+            }
+        }
+
+        // If pool is still small or user skipped recent mood 2+ times, enrich via targeted mood search
         if (candidates.size < targetCount || skippedProfiles.size >= 2) {
             val targetMood = if (skippedProfiles.size >= 2) {
                 val contrasting = moodProfiler.contrastingMoodsFor(skippedProfiles.last().mood)
@@ -67,11 +88,15 @@ class SmartRecommendationEngine @Inject constructor(
             } else {
                 seedProfile.mood
             }
-            val query = moodProfiler.searchQueryForMood(targetMood)
-            val fallbackTracks = youTubeRepository.searchTracks(query).getOrDefault(emptyList())
-            fallbackTracks.forEach { track ->
-                if (track.id.isNotBlank() && track.id !in blockedIds) {
-                    candidates.putIfAbsent(track.id, track)
+            if (targetMood != com.example.domain.model.MoodCategory.GENERAL || candidates.isEmpty()) {
+                val query = moodProfiler.searchQueryForMood(targetMood)
+                val fallbackTracks = filterRealTracks(
+                    youTubeRepository.searchTracks(query).getOrDefault(emptyList())
+                )
+                fallbackTracks.forEach { track ->
+                    if (track.id.isNotBlank() && track.id !in blockedIds) {
+                        candidates.putIfAbsent(track.id, track)
+                    }
                 }
             }
         }

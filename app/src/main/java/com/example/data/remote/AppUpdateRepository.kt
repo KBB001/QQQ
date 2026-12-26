@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import com.example.BuildConfig
+import com.example.core.common.ApkInstallCompatibility
 import com.example.core.common.ApkInstaller
 import com.example.core.common.NetworkMonitor
 import com.example.core.common.SemverComparator
@@ -73,67 +74,57 @@ class AppUpdateRepository @Inject constructor(
             .build()
 
         try {
-            okHttpClient.newCall(request).execute().use { response ->
+            val latestOutcome = okHttpClient.newCall(request).execute().use { response ->
                 when (response.code) {
-                    404 -> return@withContext UpdateCheckOutcome.Failure(
-                        "Релизы ещё не опубликованы в репозитории $repoSlug."
-                    )
+                    404 -> null
                     403, 429 -> return@withContext UpdateCheckOutcome.Failure(
                         "Превышен лимит запросов GitHub API. Попробуйте немного позже."
                     )
+                    else -> {
+                        if (!response.isSuccessful) {
+                            return@withContext UpdateCheckOutcome.Failure(
+                                "Ошибка проверки обновлений (HTTP ${response.code})."
+                            )
+                        }
+                        val rawJson = response.body?.string().orEmpty()
+                        if (rawJson.isBlank()) null else parseReleaseJson(JSONObject(rawJson))
+                    }
                 }
-
-                if (!response.isSuccessful) {
-                    return@withContext UpdateCheckOutcome.Failure(
-                        "Ошибка проверки обновлений (HTTP ${response.code})."
-                    )
-                }
-
-                val rawJson = response.body?.string().orEmpty()
-                if (rawJson.isBlank()) {
-                    return@withContext UpdateCheckOutcome.Failure(
-                        "Получен пустой ответ от GitHub Releases."
-                    )
-                }
-
-                val json = JSONObject(rawJson)
-                val tagName = json.optString("tag_name").trim()
-                if (tagName.isBlank()) {
-                    return@withContext UpdateCheckOutcome.Failure(
-                        "В последнем релизе отсутствует номер версии (tag_name)."
-                    )
-                }
-
-                if (!SemverComparator.isNewerVersion(tagName, BuildConfig.VERSION_NAME)) {
-                    return@withContext UpdateCheckOutcome.UpToDate(
-                        SemverComparator.normalizeDisplayVersion(BuildConfig.VERSION_NAME)
-                    )
-                }
-
-                val releaseNotes = json.optString("body").trim().ifBlank {
-                    "Улучшения стабильности и новые функции."
-                }
-                val assets = json.optJSONArray("assets") ?: JSONArray()
-                val apkAsset = findApkAsset(assets)
-                    ?: return@withContext UpdateCheckOutcome.Failure(
-                        "Доступна версия $tagName, но APK-файл ещё не загружен в релиз."
-                    )
-
-                val sha256FromAsset = fetchExpectedSha256FromAssets(assets, apkAsset.name)
-                val sha256FromNotes = extractSha256FromText(releaseNotes)
-                val expectedSha256 = sha256FromAsset ?: sha256FromNotes
-
-                UpdateCheckOutcome.UpdateAvailable(
-                    AppUpdateInfo(
-                        tagName = tagName,
-                        releaseNotes = releaseNotes,
-                        downloadUrl = apkAsset.downloadUrl,
-                        assetName = apkAsset.name,
-                        assetSizeBytes = apkAsset.size,
-                        expectedSha256 = expectedSha256
-                    )
-                )
             }
+            if (latestOutcome is UpdateCheckOutcome.UpdateAvailable ||
+                latestOutcome is UpdateCheckOutcome.UpToDate
+            ) {
+                return@withContext latestOutcome
+            }
+
+            // Fallback: inspect recent releases list in case latest release is still uploading assets
+            val listUrl = "https://api.github.com/repos/$repoSlug/releases?per_page=5"
+            val listReq = Request.Builder()
+                .url(listUrl)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "SonoraAndroid/${BuildConfig.VERSION_NAME}")
+                .build()
+            okHttpClient.newCall(listReq).execute().use { listResp ->
+                if (listResp.isSuccessful) {
+                    val arr = runCatching { JSONArray(listResp.body?.string().orEmpty()) }.getOrNull()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            if (item.optBoolean("draft", false)) continue
+                            val parsed = parseReleaseJson(item)
+                            if (parsed is UpdateCheckOutcome.UpdateAvailable ||
+                                parsed is UpdateCheckOutcome.UpToDate
+                            ) {
+                                return@withContext parsed
+                            }
+                        }
+                    }
+                }
+            }
+
+            latestOutcome ?: UpdateCheckOutcome.Failure(
+                "Релизы с APK ещё не опубликованы в репозитории $repoSlug."
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -141,6 +132,58 @@ class AppUpdateRepository @Inject constructor(
                 "Не удалось проверить обновления: ${e.localizedMessage ?: "ошибка сети"}"
             )
         }
+    }
+
+    private fun parseReleaseJson(json: JSONObject): UpdateCheckOutcome {
+        val tagName = json.optString("tag_name").trim()
+        if (tagName.isBlank()) {
+            return UpdateCheckOutcome.Failure(
+                "В последнем релизе отсутствует номер версии (tag_name)."
+            )
+        }
+        if (!SemverComparator.isNewerVersion(tagName, BuildConfig.VERSION_NAME)) {
+            return UpdateCheckOutcome.UpToDate(
+                SemverComparator.normalizeDisplayVersion(BuildConfig.VERSION_NAME)
+            )
+        }
+        val releaseNotes = json.optString("body").trim().ifBlank {
+            "Улучшения стабильности и новые функции."
+        }
+        val assets = json.optJSONArray("assets") ?: JSONArray()
+        val apkAsset = findApkAsset(assets)
+            ?: return UpdateCheckOutcome.Failure(
+                "Доступна версия $tagName, но APK-файл ещё не загружен в релиз."
+            )
+        val sha256FromAsset = fetchExpectedSha256FromAssets(assets, apkAsset.name)
+        val sha256FromNotes = extractSha256FromText(releaseNotes)
+        return UpdateCheckOutcome.UpdateAvailable(
+            AppUpdateInfo(
+                tagName = tagName,
+                releaseNotes = releaseNotes,
+                downloadUrl = apkAsset.downloadUrl,
+                assetName = apkAsset.name,
+                assetSizeBytes = apkAsset.size,
+                expectedSha256 = sha256FromAsset ?: sha256FromNotes
+            )
+        )
+    }
+
+    suspend fun findCachedValidApk(info: AppUpdateInfo): File? = withContext(Dispatchers.IO) {
+        val safeName = info.assetName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trimStart('.')
+            .ifBlank { "sonora-update.apk" }
+        val candidate = File(updatesDir, safeName)
+        if (!candidate.exists() || !candidate.isFile || candidate.length() <= 0L) return@withContext null
+        val expectedHash = info.expectedSha256?.lowercase()
+        if (!expectedHash.isNullOrBlank()) {
+            val actualHash = ApkInstaller.computeFileSha256(candidate)?.lowercase()
+            if (actualHash != expectedHash) return@withContext null
+        }
+        val compat = ApkInstaller.checkInstallCompatibility(context, candidate)
+        if (compat is ApkInstallCompatibility.InvalidArchive || compat is ApkInstallCompatibility.PackageMismatch) {
+            return@withContext null
+        }
+        candidate
     }
 
     fun downloadApk(info: AppUpdateInfo): Flow<ApkDownloadEvent> = flow {

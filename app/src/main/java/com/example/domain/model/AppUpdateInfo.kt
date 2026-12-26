@@ -14,6 +14,8 @@ data class AppUpdateInfo(
 sealed interface AppUpdateUiState {
     data object Idle : AppUpdateUiState
     data object Checking : AppUpdateUiState
+    data class UpToDate(val currentVersion: String) : AppUpdateUiState
+    data class CheckFailed(val message: String) : AppUpdateUiState
     data class Available(val info: AppUpdateInfo) : AppUpdateUiState
     data class Downloading(
         val info: AppUpdateInfo,
@@ -23,6 +25,7 @@ sealed interface AppUpdateUiState {
     ) : AppUpdateUiState
     data class ReadyToInstall(
         val info: AppUpdateInfo,
-        val apkFile: File
+        val apkFile: File,
+        val savedToDownloadsName: String? = null
     ) : AppUpdateUiState
 }

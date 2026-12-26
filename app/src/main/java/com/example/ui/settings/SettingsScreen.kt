@@ -877,15 +877,26 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("open_security_settings_button")
                     )
                     SonoraSettingsDivider()
+                    val availableTag = when (val upd = uiState.updateState) {
+                        is AppUpdateUiState.Available -> upd.info.tagName
+                        is AppUpdateUiState.ReadyToInstall -> upd.info.tagName
+                        is AppUpdateUiState.Downloading -> upd.info.tagName
+                        else -> null
+                    }
                     SonoraSettingsActionRow(
                         title = "Версия приложения",
-                        subtitle = if (isCheckingUpdate) {
-                            "Проверка обновлений Sonora..."
-                        } else {
-                            "Обновления и список изменений Sonora"
+                        subtitle = when {
+                            isCheckingUpdate -> "Проверка обновлений Sonora..."
+                            availableTag != null -> "Доступна новая версия $availableTag"
+                            else -> "Обновления и список изменений Sonora"
                         },
-                        valueText = "v${BuildConfig.VERSION_NAME}",
+                        valueText = if (availableTag != null) "Доступно $availableTag" else "v${BuildConfig.VERSION_NAME}",
                         icon = Icons.Rounded.Refresh,
+                        iconTint = if (availableTag != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         onClick = onOpenAppUpdate,
                         modifier = Modifier.testTag("open_app_update_button")
                     )

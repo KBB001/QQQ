@@ -58,6 +58,18 @@ object ApkInstaller {
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
+    fun createUninstallIntent(context: Context): Intent {
+        return Intent(
+            Intent.ACTION_DELETE,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun createViewDownloadsIntent(): Intent {
+        return Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
     fun getInstalledSignatureFingerprint(context: Context): String? {
         return runCatching {
             val pm = context.packageManager
