@@ -247,7 +247,7 @@ class PlaybackManager @Inject constructor(
             val track = state.currentTrack
             val failingUrl = track?.streamUrl
 
-            if (!failingUrl.isNullOrBlank() && track != null) {
+            if (!failingUrl.isNullOrBlank()) {
                 youTubeRepository.reportFailedStreamUrl(track.id, failingUrl)
             }
 
@@ -1612,6 +1612,7 @@ class PlaybackManager @Inject constructor(
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun syncUpcomingMediaItemsToController() {
         val controller = mediaController ?: return
         if (controller.mediaItemCount == 0) return
@@ -1691,6 +1692,7 @@ class PlaybackManager @Inject constructor(
         return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
     }
 
+    @OptIn(UnstableApi::class)
     private fun buildMediaItem(
         track: Track,
         mediaUri: Uri,

@@ -73,20 +73,22 @@ class LibraryViewModel @Inject constructor(
         importError
     ) { values ->
         @Suppress("UNCHECKED_CAST")
-        val downloadSnap = values[2] as DownloadSnapshot
-        LibraryUiState(
-            favorites = values[0] as List<Track>,
-            favoriteIds = values[1] as Set<String>,
-            downloads = downloadSnap.downloads,
-            downloadedIds = downloadSnap.downloadedIds,
-            downloadingIds = downloadSnap.downloadingIds,
-            downloadProgress = downloadSnap.downloadProgress,
-            history = values[3] as List<Track>,
-            playlists = values[4] as List<Playlist>,
-            playbackState = values[5] as PlaybackState,
-            isImportingPlaylist = values[6] as Boolean,
-            importError = values[7] as String?
-        )
+        run {
+            val downloadSnap = values[2] as DownloadSnapshot
+            LibraryUiState(
+                favorites = values[0] as List<Track>,
+                favoriteIds = values[1] as Set<String>,
+                downloads = downloadSnap.downloads,
+                downloadedIds = downloadSnap.downloadedIds,
+                downloadingIds = downloadSnap.downloadingIds,
+                downloadProgress = downloadSnap.downloadProgress,
+                history = values[3] as List<Track>,
+                playlists = values[4] as List<Playlist>,
+                playbackState = values[5] as PlaybackState,
+                isImportingPlaylist = values[6] as Boolean,
+                importError = values[7] as String?
+            )
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
