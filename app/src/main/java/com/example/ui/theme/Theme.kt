@@ -25,6 +25,7 @@ private val SonoraDarkColorScheme = darkColorScheme(
     secondaryContainer = CyanContainer,
     onSecondaryContainer = CyanOnContainer,
     tertiary = VioletTertiary,
+    onTertiary = VioletOnTertiary,
     background = ObsidianBackground,
     onBackground = TextPrimary,
     surface = ObsidianSurface,
@@ -37,18 +38,23 @@ private val SonoraDarkColorScheme = darkColorScheme(
     surfaceContainerHigh = ObsidianSurfaceHigh,
     surfaceContainerHighest = ObsidianSurfaceHighest,
     outline = OutlineSubtle,
-    error = CoralError
+    error = CoralError,
+    onError = CoralOnError,
+    errorContainer = CoralErrorContainer,
+    onErrorContainer = CoralOnErrorContainer
 )
 
 private val SonoraLightColorScheme = lightColorScheme(
-    primary = Color(0xFF00B85C),
+    primary = LightEmeraldPrimary,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFC5F9DA),
-    onPrimaryContainer = Color(0xFF032914),
+    primaryContainer = LightEmeraldContainer,
+    onPrimaryContainer = LightEmeraldOnContainer,
     secondary = Color(0xFF0284C7),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFE0F2FE),
     onSecondaryContainer = Color(0xFF082F49),
+    tertiary = LightVioletTertiary,
+    onTertiary = Color.White,
     background = Color(0xFFF6F8FA),
     onBackground = Color(0xFF0F172A),
     surface = Color.White,
@@ -61,7 +67,10 @@ private val SonoraLightColorScheme = lightColorScheme(
     surfaceContainerHigh = Color(0xFFE2E8F0),
     surfaceContainerHighest = Color(0xFFCBD5E1),
     outline = Color(0xFFCBD5E1),
-    error = Color(0xFFDC2626)
+    error = LightError,
+    onError = Color.White,
+    errorContainer = LightErrorContainer,
+    onErrorContainer = LightOnErrorContainer
 )
 
 private val SonoraShapes = Shapes(

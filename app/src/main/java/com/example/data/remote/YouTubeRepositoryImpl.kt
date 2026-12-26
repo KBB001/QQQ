@@ -257,11 +257,17 @@ class YouTubeRepositoryImpl @Inject constructor(
         if (forceRefresh) {
             streamCandidatesCache.remove(cacheKey)
         } else {
-            streamCandidatesCache.get(cacheKey)
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { cachedCandidates ->
-                    return@withContext Result.success(cachedCandidates)
+            streamCandidatesCache.get(cacheKey)?.let { cachedCandidates ->
+                val fresh = cachedCandidates.filterNot { YouTubeStreamResolver.isStreamUrlExpired(it.url) }
+                if (fresh.isNotEmpty()) {
+                    if (fresh.size != cachedCandidates.size) {
+                        streamCandidatesCache.put(cacheKey, fresh)
+                    }
+                    return@withContext Result.success(fresh)
+                } else {
+                    streamCandidatesCache.remove(cacheKey)
                 }
+            }
         }
 
         if (isOffline()) {

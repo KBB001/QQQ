@@ -1074,4 +1074,263 @@ class ExampleRobolectricTest {
       java.io.File(context.filesDir, "offline_tracks").deleteRecursively()
     }
   }
+
+  @Test
+  fun `tasteSignalTracker getTasteSnapshot and resetAllSignals update memory and room`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(
+      context,
+      com.example.data.local.SonoraDatabase::class.java
+    ).allowMainThreadQueries().build()
+    try {
+      val profiler = com.example.domain.recommendation.TrackMoodProfiler()
+      val tracker = com.example.domain.recommendation.TasteSignalTracker(
+        trackSignalDao = db.trackSignalDao(),
+        moodProfiler = profiler
+      )
+      val track = com.example.domain.model.Track(
+        id = "sig_1",
+        title = "Rainy Window Lofi Beats",
+        artist = "Chill Artist",
+        durationSeconds = 180,
+        thumbnailUrl = ""
+      )
+      tracker.recordSignal(track, com.example.domain.model.ImplicitSignalType.COMPLETE_PLAY)
+      tracker.recordSignal(track, com.example.domain.model.ImplicitSignalType.REPEAT_PLAY)
+
+      val snap = tracker.getTasteSnapshot()
+      assertEquals(1, snap.trackedTracksCount)
+      assertEquals(1, snap.totalCompletedPlays)
+      assertEquals(1, snap.totalRepeats)
+      org.junit.Assert.assertTrue(snap.topMoods.isNotEmpty())
+      org.junit.Assert.assertTrue(snap.topArtists.isNotEmpty())
+
+      tracker.resetAllSignals()
+      val cleared = tracker.getTasteSnapshot()
+      assertEquals(0, cleared.trackedTracksCount)
+      assertEquals(0, cleared.totalCompletedPlays)
+      assertEquals(0, cleared.totalRepeats)
+      org.junit.Assert.assertTrue(db.trackSignalDao().getAllAffinities().isEmpty())
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test
+  fun `smartRecommendationEngine generateOfflineMix excludes heard tracks and ranks matching mood first`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(
+      context,
+      com.example.data.local.SonoraDatabase::class.java
+    ).allowMainThreadQueries().build()
+    try {
+      val profiler = com.example.domain.recommendation.TrackMoodProfiler()
+      val tracker = com.example.domain.recommendation.TasteSignalTracker(
+        trackSignalDao = db.trackSignalDao(),
+        moodProfiler = profiler
+      )
+      val fakeYouTube = object : com.example.domain.repository.YouTubeRepository {
+        override suspend fun searchTracks(query: String) = Result.success(emptyList<com.example.domain.model.Track>())
+        override suspend fun searchPlaylists(query: String) = Result.success(emptyList<com.example.domain.model.YouTubePlaylistSummary>())
+        override suspend fun searchArtists(query: String) = Result.success(emptyList<com.example.domain.model.YouTubeArtistSummary>())
+        override suspend fun getArtistTracks(channelUrl: String) = Result.success(emptyList<com.example.domain.model.Track>())
+        override suspend fun getSearchSuggestions(query: String) = emptyList<String>()
+        override suspend fun getAudioStreamUrl(videoId: String, audioQuality: com.example.domain.model.AudioQuality, forceRefresh: Boolean) = Result.failure<String>(IllegalStateException("offline"))
+        override suspend fun getAudioStreamCandidates(videoId: String, audioQuality: com.example.domain.model.AudioQuality, forceRefresh: Boolean) = Result.failure<List<com.example.domain.model.StreamCandidate>>(IllegalStateException("offline"))
+        override suspend fun getRelatedTracks(videoId: String) = Result.success(emptyList<com.example.domain.model.Track>())
+        override suspend fun getPlaylistTracks(playlistUrl: String) = Result.success(emptyList<com.example.domain.model.Track>())
+        override suspend fun getPlaylistWithTitle(playlistUrl: String) = Result.success("" to emptyList<com.example.domain.model.Track>())
+      }
+      val engine = com.example.domain.recommendation.SmartRecommendationEngine(
+        moodProfiler = profiler,
+        tasteSignalTracker = tracker,
+        youTubeRepository = fakeYouTube,
+        networkMonitor = com.example.core.common.NetworkMonitor(context)
+      )
+
+      val seed = com.example.domain.model.Track("m_seed", "Soft Rain Lofi Study", "Quiet Artist", 200, "")
+      val matchingMood = com.example.domain.model.Track("m_match", "Warm Coffee Chillhop Beats", "Calm Artist", 205, "")
+      val contrastingMood = com.example.domain.model.Track("m_other", "Heavy Phonk Drift Gym", "Rage Artist", 140, "")
+      val excluded = com.example.domain.model.Track("m_excl", "Already Heard Lofi", "Quiet Artist", 190, "")
+
+      val mix = engine.generateOfflineMix(
+        localTracks = listOf(seed, contrastingMood, excluded, matchingMood),
+        seedTrack = seed,
+        excludeIds = setOf(excluded.id),
+        targetCount = 10
+      )
+      assertEquals(2, mix.size)
+      assertEquals(matchingMood.id, mix.first().id)
+      org.junit.Assert.assertFalse(mix.any { it.id == seed.id || it.id == excluded.id })
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test
+  fun `libraryRepository deleteDownloadedTrack removes file on disk and batch merges avoid duplicates`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(
+      context,
+      com.example.data.local.SonoraDatabase::class.java
+    ).allowMainThreadQueries().build()
+    val offlineDir = java.io.File(context.filesDir, "offline_tracks").apply { mkdirs() }
+    try {
+      val repo = com.example.data.repository.LibraryRepositoryImpl(
+        favoriteDao = db.favoriteDao(),
+        historyDao = db.historyDao(),
+        playlistDao = db.playlistDao(),
+        downloadedTrackDao = db.downloadedTrackDao(),
+        searchHistoryDao = db.searchHistoryDao(),
+        context = context
+      )
+      val t1 = com.example.domain.model.Track("bm_1", "Song One", "Artist A", 180, "")
+      val t2 = com.example.domain.model.Track("bm_2", "Song Two", "Artist B", 210, "")
+      val tempFile = java.io.File(offlineDir, "bm_1.m4a").apply { writeBytes(ByteArray(2048) { 7 }) }
+
+      repo.saveDownloadedTrack(t1, tempFile.absolutePath, tempFile.length())
+      org.junit.Assert.assertTrue(tempFile.exists())
+      repo.deleteDownloadedTrack(t1.id)
+      org.junit.Assert.assertFalse(tempFile.exists())
+      org.junit.Assert.assertNull(repo.getDownloadedFilePath(t1.id))
+
+      assertEquals(2, repo.mergeFavoriteTracks(listOf(t1, t2, t1)))
+      assertEquals(0, repo.mergeFavoriteTracks(listOf(t1, t2)))
+      assertEquals(2, repo.mergeHistoryTracks(listOf(t1, t2, t2)))
+      assertEquals(0, repo.mergeHistoryTracks(listOf(t1)))
+    } finally {
+      offlineDir.deleteRecursively()
+      db.close()
+    }
+  }
+
+  @Test
+  fun `trackDownloadManager queueItems tracks failed retryFailed and clearFinishedItems`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+    val validAudio = ByteArray(32 * 1024) { 11 }
+    val okClient = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        if (attempts.incrementAndGet() == 1) {
+          okhttp3.Response.Builder()
+            .request(chain.request())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(500)
+            .message("Server Error")
+            .body("fail".toResponseBody("text/plain".toMediaType()))
+            .build()
+        } else {
+          okhttp3.Response.Builder()
+            .request(chain.request())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .header("Content-Type", "audio/mp4")
+            .body(validAudio.toResponseBody("audio/mp4".toMediaType()))
+            .build()
+        }
+      }
+      .build()
+
+    val fakeLibrary = object : com.example.domain.repository.LibraryRepository {
+      override fun observeFavorites() = kotlinx.coroutines.flow.flowOf(emptyList<com.example.domain.model.Track>())
+      override fun observeFavoriteIds() = kotlinx.coroutines.flow.flowOf(emptySet<String>())
+      override fun observeHistory() = kotlinx.coroutines.flow.flowOf(emptyList<com.example.domain.model.Track>())
+      override fun observePlaylists() = kotlinx.coroutines.flow.flowOf(emptyList<com.example.domain.model.Playlist>())
+      override fun observePlaylistById(playlistId: Long) = kotlinx.coroutines.flow.flowOf<com.example.domain.model.Playlist?>(null)
+      override fun observePlaylistTracks(playlistId: Long) = kotlinx.coroutines.flow.flowOf(emptyList<com.example.domain.model.Track>())
+      override fun observeDownloadedTracks() = kotlinx.coroutines.flow.flowOf(emptyList<com.example.domain.model.Track>())
+      override fun observeDownloadedIds() = kotlinx.coroutines.flow.flowOf(emptySet<String>())
+      override fun observeDownloadedBytes() = kotlinx.coroutines.flow.flowOf(0L)
+      override suspend fun getDownloadedFilePath(trackId: String): String? = null
+      override suspend fun saveDownloadedTrack(track: com.example.domain.model.Track, filePath: String, fileSizeBytes: Long) = Unit
+      override suspend fun deleteDownloadedTrack(trackId: String) = Unit
+      override suspend fun clearAllDownloadedTracks() = 0
+      override fun observeSearchHistory() = kotlinx.coroutines.flow.flowOf(emptyList<String>())
+      override suspend fun recordSearchQuery(query: String) = Unit
+      override suspend fun deleteSearchQuery(query: String) = Unit
+      override suspend fun clearSearchHistory() = Unit
+      override suspend fun toggleFavorite(track: com.example.domain.model.Track) = false
+      override suspend fun recordPlayback(track: com.example.domain.model.Track) = Unit
+      override suspend fun clearHistory() = Unit
+      override suspend fun createPlaylist(name: String, description: String, initialTracks: List<com.example.domain.model.Track>, youtubePlaylistId: String?) = 1L
+      override suspend fun deletePlaylist(playlistId: Long) = Unit
+      override suspend fun updatePlaylistDetails(playlistId: Long, name: String, description: String) = Unit
+      override suspend fun addTrackToPlaylist(playlistId: Long, track: com.example.domain.model.Track) = Unit
+      override suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String) = Unit
+      override suspend fun mergeFavoriteTracks(tracks: List<com.example.domain.model.Track>) = 0
+      override suspend fun mergeHistoryTracks(tracks: List<com.example.domain.model.Track>) = 0
+      override suspend fun mergePlaylist(name: String, description: String, youtubePlaylistId: String?, tracks: List<com.example.domain.model.Track>) = 1L to 0
+      override suspend fun updatePlaylistYoutubeId(playlistId: Long, youtubePlaylistId: String) = Unit
+      override suspend fun getAllPlaylistsWithTracks() = emptyList<Pair<com.example.domain.model.Playlist, List<com.example.domain.model.Track>>>()
+      override suspend fun exportLibraryBackup() = com.example.domain.model.LibraryBackup()
+      override suspend fun importLibraryBackup(backup: com.example.domain.model.LibraryBackup) = com.example.domain.model.LibraryImportResult(0, 0, 0)
+      override suspend fun exportBackupJson() = "{}"
+      override suspend fun importBackupJson(json: String) = Result.success(0)
+    }
+
+    val fakeYouTube = object : com.example.domain.repository.YouTubeRepository {
+      override suspend fun searchTracks(query: String) = Result.success(emptyList<com.example.domain.model.Track>())
+      override suspend fun searchPlaylists(query: String) = Result.success(emptyList<com.example.domain.model.YouTubePlaylistSummary>())
+      override suspend fun searchArtists(query: String) = Result.success(emptyList<com.example.domain.model.YouTubeArtistSummary>())
+      override suspend fun getArtistTracks(channelUrl: String) = Result.success(emptyList<com.example.domain.model.Track>())
+      override suspend fun getSearchSuggestions(query: String) = emptyList<String>()
+      override suspend fun getAudioStreamUrl(videoId: String, audioQuality: com.example.domain.model.AudioQuality, forceRefresh: Boolean) =
+        Result.success("https://cdn.example/$videoId.m4a")
+      override suspend fun getAudioStreamCandidates(videoId: String, audioQuality: com.example.domain.model.AudioQuality, forceRefresh: Boolean) =
+        Result.success(listOf(com.example.domain.model.StreamCandidate(url = "https://cdn.example/$videoId.m4a", mimeType = "audio/mp4")))
+      override suspend fun getRelatedTracks(videoId: String) = Result.success(emptyList<com.example.domain.model.Track>())
+      override suspend fun getPlaylistTracks(playlistUrl: String) = Result.success(emptyList<com.example.domain.model.Track>())
+      override suspend fun getPlaylistWithTitle(playlistUrl: String) = Result.success("" to emptyList<com.example.domain.model.Track>())
+    }
+
+    val fakeSettings = object : com.example.domain.repository.SettingsRepository {
+      override val settings = kotlinx.coroutines.flow.flowOf(com.example.domain.model.AppSettings())
+      override suspend fun setAudioQuality(quality: com.example.domain.model.AudioQuality) = Unit
+      override suspend fun setThemeMode(themeMode: com.example.domain.model.AppThemeMode) = Unit
+      override suspend fun setDynamicColorEnabled(enabled: Boolean) = Unit
+      override suspend fun setSkipSilenceEnabled(enabled: Boolean) = Unit
+      override suspend fun setAutoplayEnabled(enabled: Boolean) = Unit
+      override suspend fun setGaplessPlaybackEnabled(enabled: Boolean) = Unit
+      override suspend fun setAutoDownloadFavoritesWifi(enabled: Boolean) = Unit
+      override suspend fun setScreenSecurityEnabled(enabled: Boolean) = Unit
+      override suspend fun setEncryptBackupsEnabled(enabled: Boolean) = Unit
+      override suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) = Unit
+      override suspend fun setLastUpdateCheckAtMs(timestampMs: Long) = Unit
+    }
+
+    val manager = com.example.data.local.TrackDownloadManager(
+      context = context,
+      okHttpClient = okClient,
+      youTubeRepository = fakeYouTube,
+      libraryRepository = fakeLibrary,
+      settingsRepository = fakeSettings
+    )
+    val track = com.example.domain.model.Track("dq_1", "Retry Song", "Artist", 120, "")
+
+    try {
+      val firstRes = manager.downloadTrack(track)
+      org.junit.Assert.assertTrue(firstRes.isFailure)
+      val failedItem = manager.queueItems.value.firstOrNull { it.track.id == track.id }
+      org.junit.Assert.assertNotNull(failedItem)
+      assertEquals(com.example.domain.model.DownloadQueueStatus.FAILED, failedItem!!.status)
+
+      manager.retryFailed(track.id)
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (System.currentTimeMillis() < deadline) {
+        val status = manager.queueItems.value.firstOrNull { it.track.id == track.id }?.status
+        if (status == com.example.domain.model.DownloadQueueStatus.COMPLETED) break
+        Thread.sleep(30)
+      }
+      assertEquals(
+        com.example.domain.model.DownloadQueueStatus.COMPLETED,
+        manager.queueItems.value.firstOrNull { it.track.id == track.id }?.status
+      )
+
+      manager.clearFinishedItems()
+      org.junit.Assert.assertTrue(manager.queueItems.value.isEmpty())
+    } finally {
+      java.io.File(context.filesDir, "offline_tracks").deleteRecursively()
+    }
+  }
 }

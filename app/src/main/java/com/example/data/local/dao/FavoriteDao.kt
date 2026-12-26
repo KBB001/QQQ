@@ -21,6 +21,9 @@ interface FavoriteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFavorite(track: FavoriteTrackEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFavorites(tracks: List<FavoriteTrackEntity>)
+
     @Query("DELETE FROM favorite_tracks WHERE id = :trackId")
     suspend fun deleteFavorite(trackId: String)
 }

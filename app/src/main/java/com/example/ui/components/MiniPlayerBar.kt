@@ -8,6 +8,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,12 +36,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +66,7 @@ fun MiniPlayerBar(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit = {},
     onRetry: () -> Unit = onTogglePlayPause,
     modifier: Modifier = Modifier
 ) {
@@ -81,10 +89,30 @@ fun MiniPlayerBar(
                     .build()
             }
 
+            val density = LocalDensity.current
+            val swipeThresholdPx = with(density) { 72.dp.toPx() }
+            val maxDragPx = with(density) { 108.dp.toPx() }
+            var dragOffsetPx by remember(track.id) { mutableFloatStateOf(0f) }
+            val draggableState = rememberDraggableState { delta ->
+                dragOffsetPx = (dragOffsetPx + delta).coerceIn(-maxDragPx, maxDragPx)
+            }
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .graphicsLayer { translationX = dragOffsetPx * 0.45f }
+                    .draggable(
+                        state = draggableState,
+                        orientation = Orientation.Horizontal,
+                        onDragStopped = {
+                            when {
+                                dragOffsetPx <= -swipeThresholdPx -> onSkipNext()
+                                dragOffsetPx >= swipeThresholdPx -> onSkipPrevious()
+                            }
+                            dragOffsetPx = 0f
+                        }
+                    )
                     .clip(RoundedCornerShape(16.dp))
                     .clickable(onClick = onOpenNowPlaying)
                     .testTag("mini_player_bar"),

@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,8 +59,8 @@ fun SonoraCard(
 fun SonoraPillBadge(
     text: String,
     modifier: Modifier = Modifier,
-    containerColor: Color = Color(0xB8090B0E),
-    contentColor: Color = Color(0xFFF5F7FA)
+    containerColor: Color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.86f),
+    contentColor: Color = MaterialTheme.colorScheme.inverseOnSurface
 ) {
     Surface(
         modifier = modifier,
@@ -69,9 +70,9 @@ fun SonoraPillBadge(
         Text(
             text = text.uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
+                letterSpacing = 0.5.sp
             ),
             color = contentColor,
             maxLines = 1,
@@ -89,6 +90,7 @@ fun SonoraFilterPill(
 ) {
     Surface(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .clip(CircleShape)
             .clickable(onClick = onClick),
         shape = CircleShape,

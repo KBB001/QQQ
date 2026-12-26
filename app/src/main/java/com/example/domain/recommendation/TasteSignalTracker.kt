@@ -6,16 +6,29 @@ import com.example.domain.model.ImplicitSignalType
 import com.example.domain.model.MoodCategory
 import com.example.domain.model.TempoTier
 import com.example.domain.model.Track
+import com.example.domain.model.TrackAudioProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.exp
+
+data class TasteProfileSnapshot(
+    val trackedTracksCount: Int = 0,
+    val totalCompletedPlays: Int = 0,
+    val totalRepeats: Int = 0,
+    val totalQuickSkips: Int = 0,
+    val topMoods: List<Pair<MoodCategory, Float>> = emptyList(),
+    val topTempos: List<Pair<TempoTier, Float>> = emptyList(),
+    val topArtists: List<Pair<String, Float>> = emptyList()
+)
 
 @Singleton
 class TasteSignalTracker @Inject constructor(
@@ -31,6 +44,13 @@ class TasteSignalTracker @Inject constructor(
     private val artistScores = ConcurrentHashMap<String, Float>()
     private val moodScores = ConcurrentHashMap<MoodCategory, Float>()
     private val tempoScores = ConcurrentHashMap<TempoTier, Float>()
+    private val profileCache: MutableMap<String, TrackAudioProfile> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, TrackAudioProfile>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TrackAudioProfile>?): Boolean {
+                return size > MAX_PROFILE_CACHE_SIZE
+            }
+        }
+    )
 
     init {
         scope.launch { ensureHydrated() }
@@ -40,7 +60,9 @@ class TasteSignalTracker @Inject constructor(
         if (hydrated) return
         writeMutex.withLock {
             if (hydrated) return
-            val all = runCatching { trackSignalDao.getAllAffinities() }.getOrDefault(emptyList())
+            val allResult = runCatching { trackSignalDao.getAllAffinities() }
+            if (allResult.isFailure) return
+            val all = allResult.getOrDefault(emptyList())
             val now = System.currentTimeMillis()
             trackScores.clear()
             artistScores.clear()
@@ -64,6 +86,71 @@ class TasteSignalTracker @Inject constructor(
         }
     }
 
+    fun clearInMemoryState() {
+        trackScores.clear()
+        artistScores.clear()
+        moodScores.clear()
+        tempoScores.clear()
+        profileCache.clear()
+        hydrated = false
+    }
+
+    suspend fun resetAllSignals() {
+        writeMutex.withLock {
+            runCatching { trackSignalDao.clearAll() }
+            clearInMemoryState()
+            hydrated = true
+        }
+    }
+
+    suspend fun getTasteSnapshot(): TasteProfileSnapshot {
+        ensureHydrated()
+        val entities = trackScores.values.toList()
+        var completed = 0
+        var repeats = 0
+        var quickSkips = 0
+        entities.forEach { entity ->
+            completed += entity.completedCount
+            repeats += entity.repeatCount
+            quickSkips += entity.quickSkipCount
+        }
+        val topMoods = moodScores.entries
+            .asSequence()
+            .filter { it.value > 0f }
+            .sortedByDescending { it.value }
+            .take(5)
+            .map { it.key to it.value }
+            .toList()
+        val topTempos = tempoScores.entries
+            .asSequence()
+            .filter { it.value > 0f }
+            .sortedByDescending { it.value }
+            .take(4)
+            .map { it.key to it.value }
+            .toList()
+        val topArtists = artistScores.entries
+            .asSequence()
+            .filter { it.value > 0f && it.key != "unknown" }
+            .sortedByDescending { it.value }
+            .take(6)
+            .map { it.key to it.value }
+            .toList()
+        return TasteProfileSnapshot(
+            trackedTracksCount = entities.size,
+            totalCompletedPlays = completed,
+            totalRepeats = repeats,
+            totalQuickSkips = quickSkips,
+            topMoods = topMoods,
+            topTempos = topTempos,
+            topArtists = topArtists
+        )
+    }
+
+    private fun cachedProfile(track: Track): TrackAudioProfile {
+        val key = "${track.id}|${track.title}|${track.artist}"
+        return profileCache[key] ?: moodProfiler.profile(track).also { profileCache[key] = it }
+    }
+
     fun recordSignalAsync(track: Track, signalType: ImplicitSignalType) {
         scope.launch {
             recordSignal(track, signalType)
@@ -73,7 +160,7 @@ class TasteSignalTracker @Inject constructor(
     suspend fun recordSignal(track: Track, signalType: ImplicitSignalType) {
         if (track.id.isBlank()) return
         ensureHydrated()
-        val profile = moodProfiler.profile(track)
+        val profile = cachedProfile(track)
         val delta = weightForSignal(signalType)
         val now = System.currentTimeMillis()
 
@@ -117,7 +204,7 @@ class TasteSignalTracker @Inject constructor(
     }
 
     fun getPersonalAffinityBonus(track: Track): Float {
-        val profile = moodProfiler.profile(track)
+        val profile = cachedProfile(track)
         val now = System.currentTimeMillis()
         val trackEntity = trackScores[track.id]
         val trackComponent = if (trackEntity != null) {
@@ -159,5 +246,6 @@ class TasteSignalTracker @Inject constructor(
 
     private companion object {
         const val MS_PER_DAY = 86_400_000.0
+        const val MAX_PROFILE_CACHE_SIZE = 500
     }
 }

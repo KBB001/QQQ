@@ -77,6 +77,8 @@ fun SettingsScreen(
     onOpenYouTubeAccount: () -> Unit = {},
     onOpenSignOutConfirm: () -> Unit = {},
     onOpenSecuritySettings: () -> Unit = {},
+    onOpenDownloadsQueue: () -> Unit = {},
+    onOpenTasteProfile: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
     accountViewModel: YouTubeAccountViewModel = hiltViewModel()
 ) {
@@ -186,7 +188,7 @@ fun SettingsScreen(
                         result.fold(
                             onSuccess = ::notifyRestoreSuccess,
                             onFailure = {
-                                onShowMessage("Некорректный JSON-файл резервной копии")
+                                onShowMessage("Некорректный файл резервной копии (.json / .sonoraenc)")
                             }
                         )
                     }
@@ -398,9 +400,17 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val remainingMs = uiState.playbackState.sleepTimerRemainingMs
+                    val remainingMinutesCeil = remainingMs?.let { ((it + 59_999L) / 60_000L).toInt() }
                     val timerOptions = listOf(0 to "Выкл", 15 to "15 мин", 30 to "30 мин", 45 to "45 мин", 60 to "60 мин")
                     timerOptions.forEach { (mins, label) ->
-                        val active = mins == 0 && uiState.playbackState.sleepTimerRemainingMs == null
+                        val active = when {
+                            mins == 0 -> remainingMs == null
+                            remainingMinutesCeil == null -> false
+                            else -> mins == timerOptions.filter { it.first > 0 }
+                                .minByOrNull { kotlin.math.abs(it.first - remainingMinutesCeil) }?.first &&
+                                remainingMinutesCeil <= mins
+                        }
                         SonoraFilterPill(
                             label = label,
                             selected = active,
@@ -434,7 +444,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Резервная копия JSON",
+                    text = "Резервная копия",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
@@ -491,8 +501,8 @@ fun SettingsScreen(
                     )
                     SonoraSettingsDivider()
                     SonoraSettingsActionRow(
-                        title = "Восстановить из JSON",
-                        subtitle = "Импортировать ранее сохранённую копию",
+                        title = "Восстановить из файла",
+                        subtitle = "Поддерживаются .json и зашифрованные .sonoraenc",
                         valueText = "Импорт",
                         icon = SonoraIcons.FileDownload,
                         onClick = {
@@ -685,10 +695,10 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("youtube_sync_merge_button")
                     )
 
-                    if (accountUiState.syncState is AccountSyncState.Syncing) {
-                        val s = accountUiState.syncState as AccountSyncState.Syncing
+                    val currentSyncState = accountUiState.syncState
+                    if (currentSyncState is AccountSyncState.Syncing) {
                         LinearProgressIndicator(
-                            progress = { s.progress.coerceIn(0.05f, 1f) },
+                            progress = { currentSyncState.progress.coerceIn(0.05f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -721,6 +731,19 @@ fun SettingsScreen(
                         iconTint = MaterialTheme.colorScheme.primary,
                         onClick = onOpenCacheQuality,
                         modifier = Modifier.testTag("open_cache_quality_button")
+                    )
+                    SonoraSettingsDivider()
+                    SonoraSettingsActionRow(
+                        title = "Очередь загрузок",
+                        subtitle = "Статус, повторы и история офлайн-скачиваний",
+                        valueText = if (uiState.offlineTracksCount > 0) {
+                            DurationFormatter.formatTrackCount(uiState.offlineTracksCount)
+                        } else {
+                            "Открыть"
+                        },
+                        icon = SonoraIcons.FileDownload,
+                        onClick = onOpenDownloadsQueue,
+                        modifier = Modifier.testTag("open_downloads_queue_button")
                     )
                     SonoraSettingsDivider()
                     SonoraSettingsSwitchRow(
@@ -774,7 +797,17 @@ fun SettingsScreen(
                     )
                     SonoraSettingsDivider()
                     SonoraSettingsActionRow(
-                        title = "Резервная копия JSON",
+                        title = "Профиль вкусов и статистика",
+                        subtitle = "Любимые настроения, темп и авторекомендации",
+                        valueText = "Открыть",
+                        icon = SonoraIcons.GraphicEq,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        onClick = onOpenTasteProfile,
+                        modifier = Modifier.testTag("open_taste_profile_button")
+                    )
+                    SonoraSettingsDivider()
+                    SonoraSettingsActionRow(
+                        title = "Резервная копия (.json / .sonoraenc)",
                         subtitle = "Сохранить или восстановить медиатеку",
                         valueText = backupValueLabel,
                         icon = SonoraIcons.FileUpload,

@@ -146,6 +146,8 @@ class DatabaseEncryptionManager @Inject constructor(
             tempEncrypted.delete()
             if (!dbFile.exists() && backupPlain.exists()) {
                 backupPlain.renameTo(dbFile)
+            } else if (backupPlain.exists()) {
+                backupPlain.delete()
             }
         }.getOrDefault(false)
     }

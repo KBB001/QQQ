@@ -749,6 +749,45 @@ class PlaybackManager @Inject constructor(
         syncUpcomingMediaItemsToController()
     }
 
+    fun stopAndClearAll() {
+        stopProgressLoop()
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        resolveJob?.cancel()
+        resolveJob = null
+        autoplayJob?.cancel()
+        autoplayJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        infiniteQueueJob?.cancel()
+        infiniteQueueJob = null
+        transitionVolumeJob?.cancel()
+        transitionVolumeJob = null
+        persistJob?.cancel()
+        persistJob = null
+        initialRestoreJob?.cancel()
+        initialRestoreJob = null
+        pendingMediaItem = null
+        retriedExpiredStreamTrackId = null
+        stalledOnNetwork = false
+        activeTrackIdForCandidates = null
+        activeStreamCandidates = emptyList()
+        activeCandidateIndex = 0
+        currentActiveCacheKey = null
+        trackCacheMetadata.clear()
+        runCatching {
+            mediaController?.stop()
+            mediaController?.clearMediaItems()
+        }
+        shuffleBag.onQueueModified(newQueueSize = 0, newCurrentIndex = -1)
+        _playbackProgress.value = PlaybackProgress()
+        _playbackState.value = PlaybackState()
+        val store = playbackPersistenceStore
+        if (store != null) {
+            scope.launch { store.clearAll() }
+        }
+    }
+
     fun startTrackRadio(
         track: Track,
         onResult: ((Result<Int>) -> Unit)? = null

@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -53,6 +55,7 @@ class SonoraEqualizerManager @Inject constructor(
     private var desiredConfig: PersistedEqualizerState = PersistedEqualizerState()
     private var userModifiedConfig = false
     private val initialLoadJob: Job
+    private val persistMutex = Mutex()
 
     private val _state = MutableStateFlow(EqualizerState())
     val state: StateFlow<EqualizerState> = _state.asStateFlow()
@@ -440,9 +443,11 @@ class SonoraEqualizerManager @Inject constructor(
     }
 
     private fun persistDesiredConfig() {
-        val snapshot = desiredConfig
         scope.launch {
-            persistenceStore.saveEqualizerState(snapshot)
+            persistMutex.withLock {
+                val latest = desiredConfig
+                persistenceStore.saveEqualizerState(latest)
+            }
         }
     }
 

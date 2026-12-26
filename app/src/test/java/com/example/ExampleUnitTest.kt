@@ -633,6 +633,66 @@ class ExampleUnitTest {
         assertTrue(repo.hasCachedKey("artist_64|song_64"))
     }
 
+    @Test
+    fun streamResolver_isStreamUrlExpired_checksExpireParamWithSafetyMargin() {
+        val now = 1_700_000_000L
+        assertTrue(
+            com.example.data.remote.YouTubeStreamResolver.isStreamUrlExpired(
+                "https://cdn.example/audio?expire=${now - 10}",
+                nowSeconds = now
+            )
+        )
+        assertTrue(
+            com.example.data.remote.YouTubeStreamResolver.isStreamUrlExpired(
+                "https://cdn.example/audio?expire=${now + 60}",
+                nowSeconds = now
+            )
+        )
+        assertFalse(
+            com.example.data.remote.YouTubeStreamResolver.isStreamUrlExpired(
+                "https://cdn.example/audio?expire=${now + 300}",
+                nowSeconds = now
+            )
+        )
+        assertFalse(
+            com.example.data.remote.YouTubeStreamResolver.isStreamUrlExpired(
+                "https://cdn.example/audio?token=abc",
+                nowSeconds = now
+            )
+        )
+    }
+
+    @Test
+    fun downloadQueueItem_clampsPercentAndTasteSnapshotDefaultsEmpty() {
+        val track = com.example.domain.model.Track(
+            id = "q_1",
+            title = "Queued",
+            artist = "Artist",
+            durationSeconds = 180,
+            thumbnailUrl = ""
+        )
+        val over = com.example.domain.model.DownloadQueueItem(
+            track = track,
+            status = com.example.domain.model.DownloadQueueStatus.DOWNLOADING,
+            fraction = 1.4f
+        )
+        val under = com.example.domain.model.DownloadQueueItem(
+            track = track,
+            status = com.example.domain.model.DownloadQueueStatus.FAILED,
+            fraction = -0.3f,
+            errorMessage = "Network error"
+        )
+        assertEquals(100, over.percent)
+        assertEquals(0, under.percent)
+
+        val emptyTaste = com.example.domain.recommendation.TasteProfileSnapshot()
+        assertEquals(0, emptyTaste.trackedTracksCount)
+        assertEquals(0, emptyTaste.totalCompletedPlays)
+        assertTrue(emptyTaste.topMoods.isEmpty())
+        assertTrue(emptyTaste.topTempos.isEmpty())
+        assertTrue(emptyTaste.topArtists.isEmpty())
+    }
+
     private class FakeChain(private val req: okhttp3.Request) : okhttp3.Interceptor.Chain {
         override fun request(): okhttp3.Request = req
         override fun proceed(request: okhttp3.Request): okhttp3.Response {

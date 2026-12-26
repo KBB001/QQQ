@@ -7,15 +7,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.common.FriendlyErrorMapper
 import com.example.core.security.SecurityStatusTracker
-import com.example.data.local.dao.TrackSignalDao
 import com.example.data.remote.AppUpdateRepository
 import com.example.data.remote.UpdateCheckOutcome
 import com.example.data.repository.PlaybackPersistenceStore
 import com.example.domain.model.AppSettings
+import com.example.domain.recommendation.TasteSignalTracker
 import com.example.domain.repository.LibraryRepository
 import com.example.domain.repository.SettingsRepository
 import com.example.domain.repository.YouTubeAccountRepository
 import com.example.playback.AudioCacheProvider
+import com.example.playback.PlaybackManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,7 +46,8 @@ class SecurityViewModel @Inject constructor(
     private val youTubeAccountRepository: YouTubeAccountRepository,
     private val playbackPersistenceStore: PlaybackPersistenceStore,
     private val audioCacheProvider: AudioCacheProvider,
-    private val trackSignalDao: TrackSignalDao
+    private val tasteSignalTracker: TasteSignalTracker,
+    private val playbackManager: PlaybackManager
 ) : ViewModel() {
 
     private val isCheckingUpdatesFlow = MutableStateFlow(false)
@@ -140,10 +142,11 @@ class SecurityViewModel @Inject constructor(
                     cookieManager.flush()
                 }
                 runCatching { WebStorage.getInstance().deleteAllData() }
+                playbackManager.stopAndClearAll()
                 playbackPersistenceStore.clearAll()
                 libraryRepository.clearHistory()
                 libraryRepository.clearSearchHistory()
-                trackSignalDao.clearAll()
+                tasteSignalTracker.resetAllSignals()
                 audioCacheProvider.clearCache()
             }.fold(
                 onSuccess = {

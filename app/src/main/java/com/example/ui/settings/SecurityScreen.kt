@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -108,7 +107,7 @@ fun SecurityScreen(
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onError
                     ),
                     modifier = Modifier.testTag("confirm_security_wipe_button")
                 ) {
@@ -289,7 +288,12 @@ fun SecurityScreen(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            onClick = {}
+                            onClick = {
+                                val message = uiState.lastBlockedHost?.let { host ->
+                                    "Заблокировано небезопасных HTTP-попыток: ${uiState.blockedInsecureCount} (последний хост: $host)"
+                                } ?: "За текущую сессию небезопасных HTTP-соединений не обнаружено"
+                                onShowMessage(message)
+                            }
                         )
                     }
                 }

@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -103,6 +104,7 @@ fun YouTubeLoginScreen(
     var useSoftwareLayer by remember { mutableStateOf(false) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
     var renderRecoveryCount by remember { mutableIntStateOf(0) }
+    var isDisposed by remember { mutableStateOf(false) }
 
     BackHandler(enabled = canGoBack) {
         val wv = webViewRef
@@ -155,6 +157,7 @@ fun YouTubeLoginScreen(
 
         if (view != null) {
             view.evaluateJavascript(script) { raw ->
+                if (isDisposed || view !== webViewRef) return@evaluateJavascript
                 val json = runCatching {
                     val value = raw?.takeIf { it.isNotBlank() && it != "null" }?.let {
                         JSONTokener(it).nextValue()
@@ -205,7 +208,9 @@ fun YouTubeLoginScreen(
     }
 
     DisposableEffect(webViewGeneration) {
+        isDisposed = false
         onDispose {
+            isDisposed = true
             webViewRef?.let { wv ->
                 runCatching {
                     wv.stopLoading()
@@ -355,7 +360,9 @@ fun YouTubeLoginScreen(
                                     currentUrl = finishedUrl
                                     canGoBack = view?.canGoBack() == true
                                     val host = runCatching { android.net.Uri.parse(finishedUrl).host?.lowercase() }.getOrNull()
-                                    val isYouTubeDomain = host == "music.youtube.com" || host == "www.youtube.com"
+                                    val isYouTubeDomain = host == "music.youtube.com" ||
+                                        host == "www.youtube.com" ||
+                                        host == "youtube.com"
                                     if (isYouTubeDomain) {
                                         tryFinalizeLogin(view, manualTrigger = false)
                                     }
@@ -442,7 +449,9 @@ fun YouTubeLoginScreen(
                         webViewRef?.loadUrl(YOUTUBE_LOGIN_URL)
                     },
                     shape = androidx.compose.foundation.shape.CircleShape,
-                    modifier = Modifier.testTag("youtube_reset_webview_button")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("youtube_reset_webview_button")
                 ) {
                     Text("Сбросить")
                 }

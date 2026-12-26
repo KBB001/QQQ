@@ -104,6 +104,31 @@ class SmartRecommendationEngine @Inject constructor(
         )
     }
 
+    /**
+     * Generates a smart local mix when offline using cached/downloaded tracks ranked by
+     * learned taste affinity and mood match against the optional seed track.
+     */
+    fun generateOfflineMix(
+        localTracks: List<Track>,
+        seedTrack: Track? = null,
+        excludeIds: Set<String> = emptySet(),
+        targetCount: Int = 20
+    ): List<Track> {
+        if (targetCount <= 0 || localTracks.isEmpty()) return emptyList()
+        val excluded = if (seedTrack != null) excludeIds + seedTrack.id else excludeIds
+        val distinct = localTracks
+            .filter { it.id.isNotBlank() && it.id !in excluded }
+            .distinctBy { it.id }
+        if (distinct.isEmpty()) return emptyList()
+        return if (seedTrack != null) {
+            rankCandidates(candidates = distinct, seedTrack = seedTrack).take(targetCount)
+        } else {
+            distinct
+                .sortedByDescending { tasteSignalTracker.getPersonalAffinityBonus(it) }
+                .take(targetCount)
+        }
+    }
+
     fun rankCandidates(
         candidates: List<Track>,
         seedTrack: Track,

@@ -120,15 +120,15 @@ class SearchViewModel @Inject constructor(
             emptyList()
         } else {
             val combined = (downloads + favorites + history).distinctBy { it.id }
-            val prefixMatches = combined.filter { track ->
-                track.title.startsWith(normalizedQuery, ignoreCase = true) ||
-                    track.artist.startsWith(normalizedQuery, ignoreCase = true)
-            }
-            val containsMatches = combined.filter { track ->
-                track !in prefixMatches && (
+            val prefixMatches = ArrayList<Track>()
+            val containsMatches = ArrayList<Track>()
+            for (track in combined) {
+                when {
+                    track.title.startsWith(normalizedQuery, ignoreCase = true) ||
+                        track.artist.startsWith(normalizedQuery, ignoreCase = true) -> prefixMatches.add(track)
                     track.title.contains(normalizedQuery, ignoreCase = true) ||
-                        track.artist.contains(normalizedQuery, ignoreCase = true)
-                    )
+                        track.artist.contains(normalizedQuery, ignoreCase = true) -> containsMatches.add(track)
+                }
             }
             (prefixMatches + containsMatches).take(10)
         }
@@ -141,12 +141,14 @@ class SearchViewModel @Inject constructor(
         if (normalizedQuery.isEmpty() || isYouTubeUrl(normalizedQuery)) {
             emptyList()
         } else {
-            val prefix = playlists.filter { it.name.startsWith(normalizedQuery, ignoreCase = true) }
-            val contains = playlists.filter {
-                it !in prefix && (
-                    it.name.contains(normalizedQuery, ignoreCase = true) ||
-                        it.description.contains(normalizedQuery, ignoreCase = true)
-                    )
+            val prefix = ArrayList<Playlist>()
+            val contains = ArrayList<Playlist>()
+            for (playlist in playlists) {
+                when {
+                    playlist.name.startsWith(normalizedQuery, ignoreCase = true) -> prefix.add(playlist)
+                    playlist.name.contains(normalizedQuery, ignoreCase = true) ||
+                        playlist.description.contains(normalizedQuery, ignoreCase = true) -> contains.add(playlist)
+                }
             }
             (prefix + contains).take(6)
         }
@@ -159,9 +161,13 @@ class SearchViewModel @Inject constructor(
         if (trimmed.isEmpty()) {
             history
         } else {
-            val prefixMatches = history.filter { it.startsWith(trimmed, ignoreCase = true) }
-            val otherMatches = history.filter {
-                !it.startsWith(trimmed, ignoreCase = true) && it.contains(trimmed, ignoreCase = true)
+            val prefixMatches = ArrayList<String>()
+            val otherMatches = ArrayList<String>()
+            for (entry in history) {
+                when {
+                    entry.startsWith(trimmed, ignoreCase = true) -> prefixMatches.add(entry)
+                    entry.contains(trimmed, ignoreCase = true) -> otherMatches.add(entry)
+                }
             }
             (prefixMatches + otherMatches).take(6)
         }
@@ -313,32 +319,43 @@ class SearchViewModel @Inject constructor(
                     }
                 )
             } else {
-                when (filterFlow.value) {
+                val requestedFilter = filterFlow.value
+                when (requestedFilter) {
                     SearchFilter.TRACKS -> {
                         youTubeRepository.searchTracks(target).fold(
                             onSuccess = { tracks ->
+                                if (filterFlow.value != requestedFilter) return@fold
                                 resultsFlow.value = SearchResultsState.Tracks(tracks)
                                 if (autoPlayTopResult && tracks.isNotEmpty()) {
                                     playbackManager.playTrack(tracks.first(), tracks)
                                 }
                             },
                             onFailure = { err ->
+                                if (filterFlow.value != requestedFilter) return@fold
                                 resultsFlow.value = toErrorState(err, "Ошибка поиска треков.")
                             }
                         )
                     }
                     SearchFilter.PLAYLISTS -> {
                         youTubeRepository.searchPlaylists(target).fold(
-                            onSuccess = { resultsFlow.value = SearchResultsState.Playlists(it) },
+                            onSuccess = {
+                                if (filterFlow.value != requestedFilter) return@fold
+                                resultsFlow.value = SearchResultsState.Playlists(it)
+                            },
                             onFailure = { err ->
+                                if (filterFlow.value != requestedFilter) return@fold
                                 resultsFlow.value = toErrorState(err, "Ошибка поиска плейлистов.")
                             }
                         )
                     }
                     SearchFilter.ARTISTS -> {
                         youTubeRepository.searchArtists(target).fold(
-                            onSuccess = { resultsFlow.value = SearchResultsState.Artists(it) },
+                            onSuccess = {
+                                if (filterFlow.value != requestedFilter) return@fold
+                                resultsFlow.value = SearchResultsState.Artists(it)
+                            },
                             onFailure = { err ->
+                                if (filterFlow.value != requestedFilter) return@fold
                                 resultsFlow.value = toErrorState(err, "Ошибка поиска исполнителей.")
                             }
                         )

@@ -26,6 +26,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal class YouTubeStreamResolver(
     okHttpClient: OkHttpClient,
@@ -45,9 +46,10 @@ internal class YouTubeStreamResolver(
         videoId: String,
         audioQuality: AudioQuality
     ): Result<List<StreamCandidate>> = withContext(Dispatchers.IO) {
-        var primaryError: Exception? = null
+        val primaryErrorRef = AtomicReference<Exception?>(null)
 
-        val directCandidates = coroutineScope {
+        // Tier 1: Authenticated account stream + NewPipe extractor (saves battery & avoids rate limits)
+        val tierOneCandidates = coroutineScope {
             val newPipeDeferred = async {
                 withTimeoutOrNull(PRIMARY_TIMEOUT_MS) {
                     try {
@@ -69,7 +71,7 @@ internal class YouTubeStreamResolver(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
-                        primaryError = e
+                        primaryErrorRef.compareAndSet(null, e)
                         emptyList()
                     }
                 }.orEmpty()
@@ -92,27 +94,34 @@ internal class YouTubeStreamResolver(
                 }.orEmpty()
             }
 
-            val innerTubeDeferreds = INNERTUBE_CLIENTS.map { client ->
+            buildList {
+                addAll(accountDeferred.await())
+                addAll(newPipeDeferred.await())
+            }
+        }
+
+        val rankedTierOne = rankCandidates(tierOneCandidates, audioQuality)
+        if (rankedTierOne.isNotEmpty()) {
+            return@withContext Result.success(rankedTierOne)
+        }
+
+        // Tier 2: InnerTube player clients only when primary extraction returned nothing
+        val innerTubeCandidates = coroutineScope {
+            INNERTUBE_CLIENTS.map { client ->
                 async {
                     withTimeoutOrNull(PRIMARY_TIMEOUT_MS) {
                         fetchViaInnerTubeClient(videoId, client)
                     }.orEmpty()
                 }
-            }
-
-            buildList {
-                addAll(accountDeferred.await())
-                addAll(newPipeDeferred.await())
-                innerTubeDeferreds.awaitAll().forEach { addAll(it) }
-            }
+            }.awaitAll().flatten()
         }
 
-        val rankedDirect = rankCandidates(directCandidates, audioQuality)
-        if (rankedDirect.isNotEmpty()) {
-            return@withContext Result.success(rankedDirect)
+        val rankedInnerTube = rankCandidates(innerTubeCandidates, audioQuality)
+        if (rankedInnerTube.isNotEmpty()) {
+            return@withContext Result.success(rankedInnerTube)
         }
 
-        // Fast parallel fallback across community mirrors only if all YouTube endpoints failed
+        // Tier 3: Fast parallel fallback across community mirrors only if all YouTube endpoints failed
         val mirrorCandidates = coroutineScope {
             val pipedJobs = PIPED_INSTANCES.map { baseUrl ->
                 async {
@@ -136,6 +145,7 @@ internal class YouTubeStreamResolver(
             return@withContext Result.success(rankedMirrors)
         }
 
+        val primaryError = primaryErrorRef.get()
         val rawMessage = primaryError?.message.orEmpty()
         val friendlyError = if (
             rawMessage.contains("LOGIN_REQUIRED", ignoreCase = true) ||
@@ -279,6 +289,17 @@ internal class YouTubeStreamResolver(
         private const val PRIMARY_TIMEOUT_MS = 8_500L
         private const val MIRROR_TIMEOUT_MS = 4_500L
         private const val MAX_RETURNED_CANDIDATES = 6
+        private const val STREAM_EXPIRY_SAFETY_MARGIN_SECONDS = 90L
+        private val EXPIRE_PARAM_REGEX = Regex("[?&]expire=(\\d+)", RegexOption.IGNORE_CASE)
+
+        internal fun isStreamUrlExpired(
+            url: String,
+            nowSeconds: Long = System.currentTimeMillis() / 1000L
+        ): Boolean {
+            val match = EXPIRE_PARAM_REGEX.find(url) ?: return false
+            val expireAtSeconds = match.groupValues.getOrNull(1)?.toLongOrNull() ?: return false
+            return nowSeconds + STREAM_EXPIRY_SAFETY_MARGIN_SECONDS >= expireAtSeconds
+        }
 
         private val INNERTUBE_CLIENTS = listOf(
             InnerTubeClient(

@@ -61,14 +61,12 @@ class MainActivity : ComponentActivity() {
     lateinit var networkMonitor: NetworkMonitor
 
     private val pendingSearchRequestFlow = MutableStateFlow<PendingSearchRequest?>(null)
+    private var lastHandledIntentSignature: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lastHandledIntentSignature = savedInstanceState?.getString(KEY_LAST_INTENT_SIG)
         handleIncomingIntent(intent)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
         setContent {
             val appSettings by settingsRepository.settings.collectAsStateWithLifecycle(
                 initialValue = AppSettings()
@@ -199,6 +197,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_LAST_INTENT_SIG, lastHandledIntentSignature)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -223,6 +226,9 @@ class MainActivity : ComponentActivity() {
 
         val finalQuery = (extractedUrl ?: rawQuery)?.trim().orEmpty()
         if (finalQuery.isNotEmpty()) {
+            val signature = "$action|$finalQuery"
+            if (signature == lastHandledIntentSignature) return
+            lastHandledIntentSignature = signature
             val autoPlaySingleUrl = extractedUrl != null && !finalQuery.contains("list=", ignoreCase = true)
             pendingSearchRequestFlow.value = PendingSearchRequest(
                 query = finalQuery,
@@ -235,6 +241,7 @@ class MainActivity : ComponentActivity() {
         const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
         const val PREFS_UI = "sonora_ui_prefs"
         const val KEY_NOTIF_RATIONALE_SHOWN = "notif_rationale_shown"
+        const val KEY_LAST_INTENT_SIG = "last_handled_intent_sig"
         val YOUTUBE_URL_REGEX = Regex(
             "https?://(?:www\\.|m\\.|music\\.)?(?:youtube\\.com|youtu\\.be)/\\S+",
             RegexOption.IGNORE_CASE

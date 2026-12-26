@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +67,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.common.DurationFormatter
 import com.example.domain.model.AccountSyncState
 import com.example.ui.account.YouTubeAccountViewModel
 import com.example.ui.components.SonoraCard
@@ -426,7 +428,7 @@ fun YouTubeAccountScreen(
                                         )
                                         IconButton(
                                             onClick = accountViewModel::clearSyncState,
-                                            modifier = Modifier.size(28.dp)
+                                            modifier = Modifier.minimumInteractiveComponentSize()
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Close,
@@ -524,13 +526,18 @@ fun YouTubeAccountScreen(
                                             label = { Text(acc.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                             trailingIcon = if (!selected) {
                                                 {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Close,
-                                                        contentDescription = "Удалить",
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
                                                         modifier = Modifier
-                                                            .size(16.dp)
+                                                            .minimumInteractiveComponentSize()
                                                             .clickable { accountViewModel.removeAccount(acc.id, onShowMessage) }
-                                                    )
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Close,
+                                                            contentDescription = "Удалить",
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
                                                 }
                                             } else null,
                                             colors = FilterChipDefaults.filterChipColors(
@@ -680,7 +687,7 @@ fun YouTubeSignOutConfirmScreen(
         }
     }
 
-    val cacheMb = String.format(Locale.US, "%.1f МБ", uiState.cacheSizeBytes / (1024f * 1024f))
+    val cacheMb = DurationFormatter.formatBytes(uiState.cacheSizeBytes)
 
     Column(
         modifier = Modifier
@@ -775,8 +782,8 @@ fun YouTubeSignOutConfirmScreen(
                     enabled = !isProcessing && (unlinkAccount || clearCache || savePlaylistsJson),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = if (unlinkAccount) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        contentColor = if (unlinkAccount) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -787,7 +794,7 @@ fun YouTubeSignOutConfirmScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
+                            color = if (unlinkAccount) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
                         Text("Подтвердить", fontWeight = FontWeight.Bold)

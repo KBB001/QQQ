@@ -300,7 +300,8 @@ class SettingsViewModel @Inject constructor(
     fun startUpdateDownload(
         info: AppUpdateInfo,
         onReadyToInstall: (File) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        onBackupWarning: (String) -> Unit = {}
     ) {
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
@@ -310,7 +311,11 @@ class SettingsViewModel @Inject constructor(
                 downloadedBytes = 0L,
                 totalBytes = info.assetSizeBytes
             )
-            savePreUpdateBackupSnapshot()
+            savePreUpdateBackupSnapshot().onFailure { err ->
+                onBackupWarning(
+                    FriendlyErrorMapper.map(err, "Не удалось создать автокопию перед обновлением")
+                )
+            }
             try {
                 appUpdateRepository.downloadApk(info).collect { event ->
                     when (event) {

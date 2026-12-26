@@ -89,6 +89,8 @@ fun LibraryScreen(
     onOpenYouTubeLogin: () -> Unit,
     bottomContentPadding: PaddingValues,
     onShowMessage: (String) -> Unit,
+    onOpenDownloadsQueue: () -> Unit = {},
+    onOpenTasteProfile: () -> Unit = {},
     requestedTab: Int? = null,
     onConsumeRequestedTab: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
@@ -394,6 +396,7 @@ fun LibraryScreen(
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .height(36.dp)
                         .testTag("create_playlist_button")
                 ) {
@@ -458,12 +461,14 @@ fun LibraryScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        val tabs = listOf(
-            "Плейлисты",
-            "Избранное (${uiState.favorites.size})",
-            "Офлайн (${uiState.downloads.size})",
-            "История"
-        )
+        val tabs = remember(uiState.favorites.size, uiState.downloads.size) {
+            listOf(
+                "Плейлисты",
+                "Избранное (${uiState.favorites.size})",
+                "Офлайн (${uiState.downloads.size})",
+                "История"
+            )
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -474,6 +479,23 @@ fun LibraryScreen(
                     selected = selectedTab == index,
                     onClick = { selectedTab = index },
                     modifier = Modifier.testTag("library_tab_$index")
+                )
+            }
+            item(key = "library_downloads_queue_pill") {
+                val activeCount = uiState.downloadingIds.size
+                SonoraFilterPill(
+                    label = if (activeCount > 0) "Загрузки ($activeCount)" else "Очередь загрузок",
+                    selected = false,
+                    onClick = onOpenDownloadsQueue,
+                    modifier = Modifier.testTag("library_open_downloads_queue_pill")
+                )
+            }
+            item(key = "library_taste_profile_pill") {
+                SonoraFilterPill(
+                    label = "Вкусы",
+                    selected = false,
+                    onClick = onOpenTasteProfile,
+                    modifier = Modifier.testTag("library_open_taste_profile_pill")
                 )
             }
         }
@@ -781,14 +803,15 @@ private fun SmartCollectionGridCard(
                 Icon(
                     imageVector = entry.icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = Color(0xFF00E676),
                     modifier = Modifier
                         .size(34.dp)
                         .align(Alignment.Center)
                 )
                 SonoraPillBadge(
                     text = entry.badge,
-                    contentColor = MaterialTheme.colorScheme.primary,
+                    containerColor = Color(0xB8090B0E),
+                    contentColor = Color(0xFF00E676),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
@@ -890,6 +913,8 @@ private fun PlaylistGridCard(
 
                 SonoraPillBadge(
                     text = if (isYouTube) "YOUTUBE" else "ПЛЕЙЛИСТ",
+                    containerColor = Color(0xB8090B0E),
+                    contentColor = Color(0xFFF5F7FA),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
@@ -904,14 +929,14 @@ private fun PlaylistGridCard(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0x99090B0E),
+                        color = Color(0xB8090B0E),
                         modifier = Modifier.size(28.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = SonoraIcons.DeleteOutline,
                                 contentDescription = "Удалить плейлист",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = Color(0xFFF5F7FA),
                                 modifier = Modifier.size(16.dp)
                             )
                         }

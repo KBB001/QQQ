@@ -129,7 +129,7 @@ fun PlaylistDetailScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xFF281938).copy(alpha = 0.72f),
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                             MaterialTheme.colorScheme.background
                         )
                     )
@@ -561,10 +561,11 @@ fun PlaylistDetailScreen(
 }
 
 private fun formatPlaylistStats(trackCount: Int, totalSeconds: Long): String {
-    if (totalSeconds <= 0L) return "$trackCount треков"
+    val countLabel = com.example.core.common.DurationFormatter.formatTrackCount(trackCount)
+    if (totalSeconds <= 0L) return countLabel
     val totalMinutes = totalSeconds / 60L
     val hours = totalMinutes / 60L
     val mins = totalMinutes % 60L
     val durationLabel = if (hours > 0L) "$hours ч $mins мин" else "$mins мин"
-    return "$trackCount треков • $durationLabel"
+    return "$countLabel • $durationLabel"
 }

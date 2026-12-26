@@ -598,14 +598,14 @@ fun SearchScreen(
                                                     style = MaterialTheme.typography.titleSmall.copy(
                                                         fontWeight = FontWeight.Bold
                                                     ),
-                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    color = Color(0xFFF5F7FA),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
                                                     text = card.subtitle,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    color = Color(0xFFD1D7E0),
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )

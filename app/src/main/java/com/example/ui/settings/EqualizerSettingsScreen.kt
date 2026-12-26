@@ -1,5 +1,6 @@
 package com.example.ui.settings
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,6 +29,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -262,6 +269,10 @@ fun EqualizerControlsCardAndSliders(
             )
         }
 
+        if (state.bandLevels.isNotEmpty()) {
+            EqualizerFrequencyCurveCard(state = state)
+        }
+
         if (state.presetNames.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -325,3 +336,169 @@ fun EqualizerControlsCardAndSliders(
         }
     }
 }
+
+@Composable
+private fun EqualizerFrequencyCurveCard(state: EqualizerState) {
+    val activeColor = if (state.isEnabled) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    }
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+    val zeroLineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    val dotCenterColor = MaterialTheme.colorScheme.surface
+    val minMb = state.minLevelMb.toFloat()
+    val maxMb = state.maxLevelMb.toFloat().coerceAtLeast(minMb + 1f)
+    val bassLiftMb = (state.bassBoostStrength / 1000f) * 350f
+
+    SonoraCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("equalizer_frequency_curve_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Амплитудно-частотная кривая",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (state.isEnabled) state.activePresetLabel else "Байпас",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = activeColor
+                )
+            }
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+            ) {
+                val padX = 14.dp.toPx()
+                val padY = 12.dp.toPx()
+                val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
+                val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
+                val midY = padY + plotH / 2f
+
+                // Reference grid lines (+50%, 0 dB, -50%)
+                drawLine(
+                    color = gridColor,
+                    start = Offset(padX, padY + plotH * 0.25f),
+                    end = Offset(padX + plotW, padY + plotH * 0.25f),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawLine(
+                    color = zeroLineColor,
+                    start = Offset(padX, midY),
+                    end = Offset(padX + plotW, midY),
+                    strokeWidth = 1.25.dp.toPx()
+                )
+                drawLine(
+                    color = gridColor,
+                    start = Offset(padX, padY + plotH * 0.75f),
+                    end = Offset(padX + plotW, padY + plotH * 0.75f),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                val count = state.bandLevels.size
+                val points = List(count) { idx ->
+                    val rawLevel = state.bandLevels[idx].toFloat()
+                    val bassContribution = when (idx) {
+                        0 -> bassLiftMb
+                        1 -> bassLiftMb * 0.45f
+                        else -> 0f
+                    }
+                    val effective = if (state.isEnabled) {
+                        (rawLevel + bassContribution).coerceIn(minMb, maxMb)
+                    } else {
+                        rawLevel.coerceIn(minMb, maxMb)
+                    }
+                    val normalized = ((effective - minMb) / (maxMb - minMb)).coerceIn(0f, 1f)
+                    val x = if (count == 1) padX + plotW / 2f else padX + (plotW * idx) / (count - 1)
+                    val y = padY + plotH * (1f - normalized)
+                    Offset(x, y)
+                }
+
+                val curvePath = Path().apply {
+                    moveTo(points.first().x, points.first().y)
+                    for (i in 0 until points.lastIndex) {
+                        val p0 = points[i]
+                        val p1 = points[i + 1]
+                        val cx = (p0.x + p1.x) / 2f
+                        cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                    }
+                }
+
+                val fillPath = Path().apply {
+                    addPath(curvePath)
+                    lineTo(points.last().x, padY + plotH)
+                    lineTo(points.first().x, padY + plotH)
+                    close()
+                }
+
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            activeColor.copy(alpha = if (state.isEnabled) 0.28f else 0.12f),
+                            activeColor.copy(alpha = 0.02f)
+                        ),
+                        startY = padY,
+                        endY = padY + plotH
+                    )
+                )
+
+                drawPath(
+                    path = curvePath,
+                    color = activeColor,
+                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                )
+
+                points.forEach { pt ->
+                    drawCircle(
+                        color = activeColor,
+                        radius = 4.5.dp.toPx(),
+                        center = pt
+                    )
+                    drawCircle(
+                        color = dotCenterColor,
+                        radius = 2.dp.toPx(),
+                        center = pt
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                state.bandLevels.indices.forEach { idx ->
+                    val hz = state.bandFrequenciesHz.getOrElse(idx) { 0 }
+                    val label = when {
+                        hz >= 1000 && hz % 1000 == 0 -> "${hz / 1000}к"
+                        hz >= 1000 -> String.format(Locale.US, "%.1fк", hz / 1000f)
+                        else -> "$hz"
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+

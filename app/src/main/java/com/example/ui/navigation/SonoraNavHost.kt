@@ -62,6 +62,7 @@ import com.example.ui.account.YouTubeLoginScreen
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.SonoraIcons
 import com.example.ui.home.HomeScreen
+import com.example.ui.library.DownloadsQueueScreen
 import com.example.ui.library.LibraryScreen
 import com.example.ui.library.PlaylistDetailScreen
 import com.example.ui.player.NowPlayingScreen
@@ -72,6 +73,7 @@ import com.example.ui.settings.CacheQualityScreen
 import com.example.ui.settings.EqualizerScreen
 import com.example.ui.settings.SecurityScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.settings.TasteProfileScreen
 import com.example.ui.settings.YouTubeAccountScreen
 import com.example.ui.settings.YouTubeSignOutConfirmScreen
 import androidx.compose.material3.SnackbarResult
@@ -136,7 +138,9 @@ fun SonoraNavHost(
         currentDestination?.hasRoute<SonoraRoute.YouTubeAccountSettings>() == true ||
         currentDestination?.hasRoute<SonoraRoute.YouTubeSignOutConfirm>() == true ||
         currentDestination?.hasRoute<SonoraRoute.AppUpdateSettings>() == true ||
-        currentDestination?.hasRoute<SonoraRoute.SecuritySettings>() == true
+        currentDestination?.hasRoute<SonoraRoute.SecuritySettings>() == true ||
+        currentDestination?.hasRoute<SonoraRoute.DownloadsQueue>() == true ||
+        currentDestination?.hasRoute<SonoraRoute.TasteProfile>() == true
 
     val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val youtubeSessionExpiredMessage by playerViewModel.youtubeSessionExpiredMessage.collectAsStateWithLifecycle()
@@ -245,6 +249,7 @@ fun SonoraNavHost(
                             onOpenNowPlaying = { navController.navigate(SonoraRoute.NowPlaying) },
                             onTogglePlayPause = playerViewModel::togglePlayPause,
                             onSkipNext = playerViewModel::skipNext,
+                            onSkipPrevious = playerViewModel::skipPrevious,
                             onRetry = playerViewModel::retryCurrentTrack
                         )
                         Column {
@@ -397,6 +402,9 @@ fun SonoraNavHost(
                                         pendingLibraryTab = 3
                                         navigateTopLevel(SonoraRoute.Library)
                                     },
+                                    onOpenTasteProfile = {
+                                        navController.navigate(SonoraRoute.TasteProfile)
+                                    },
                                     bottomContentPadding = contentPadding,
                                     onShowMessage = ::showMessage
                                 )
@@ -423,6 +431,12 @@ fun SonoraNavHost(
                                     onOpenYouTubeLogin = {
                                         navController.navigate(SonoraRoute.YouTubeLogin(resetSession = false))
                                     },
+                                    onOpenDownloadsQueue = {
+                                        navController.navigate(SonoraRoute.DownloadsQueue)
+                                    },
+                                    onOpenTasteProfile = {
+                                        navController.navigate(SonoraRoute.TasteProfile)
+                                    },
                                     bottomContentPadding = contentPadding,
                                     onShowMessage = ::showMessage,
                                     requestedTab = pendingLibraryTab,
@@ -442,7 +456,9 @@ fun SonoraNavHost(
                                     onOpenCacheQuality = { navController.navigate(SonoraRoute.CacheQualitySettings) },
                                     onOpenYouTubeAccount = { navController.navigate(SonoraRoute.YouTubeAccountSettings) },
                                     onOpenSignOutConfirm = { navController.navigate(SonoraRoute.YouTubeSignOutConfirm) },
-                                    onOpenSecuritySettings = { navController.navigate(SonoraRoute.SecuritySettings) }
+                                    onOpenSecuritySettings = { navController.navigate(SonoraRoute.SecuritySettings) },
+                                    onOpenDownloadsQueue = { navController.navigate(SonoraRoute.DownloadsQueue) },
+                                    onOpenTasteProfile = { navController.navigate(SonoraRoute.TasteProfile) }
                                 )
                             }
 
@@ -470,6 +486,21 @@ fun SonoraNavHost(
 
                             composable<SonoraRoute.CacheQualitySettings> {
                                 CacheQualityScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onShowMessage = ::showMessage,
+                                    onOpenDownloadsQueue = { navController.navigate(SonoraRoute.DownloadsQueue) }
+                                )
+                            }
+
+                            composable<SonoraRoute.DownloadsQueue> {
+                                DownloadsQueueScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onShowMessage = ::showMessage
+                                )
+                            }
+
+                            composable<SonoraRoute.TasteProfile> {
+                                TasteProfileScreen(
                                     onBack = { navController.popBackStack() },
                                     onShowMessage = ::showMessage
                                 )
@@ -533,6 +564,7 @@ fun SonoraNavHost(
                                 onOpenNowPlaying = { navController.navigate(SonoraRoute.NowPlaying) },
                                 onTogglePlayPause = playerViewModel::togglePlayPause,
                                 onSkipNext = playerViewModel::skipNext,
+                                onSkipPrevious = playerViewModel::skipPrevious,
                                 onRetry = playerViewModel::retryCurrentTrack,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)

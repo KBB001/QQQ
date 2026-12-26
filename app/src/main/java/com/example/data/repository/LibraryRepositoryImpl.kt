@@ -153,10 +153,13 @@ class LibraryRepositoryImpl @Inject constructor(
         tasteSignalTracker?.recordSignalAsync(track, ImplicitSignalType.DOWNLOADED)
     }
 
-    override suspend fun deleteDownloadedTrack(trackId: String) {
+    override suspend fun deleteDownloadedTrack(trackId: String) = withContext(Dispatchers.IO) {
         val path = downloadedTrackDao.getFilePath(trackId)
         if (!path.isNullOrBlank()) {
             runCatching { File(path).delete() }
+        }
+        resolveOfflineFile(trackId, path)?.let { file ->
+            runCatching { file.delete() }
         }
         downloadedTrackDao.deleteDownload(trackId)
     }
@@ -290,27 +293,29 @@ class LibraryRepositoryImpl @Inject constructor(
     override suspend fun mergeFavoriteTracks(tracks: List<Track>): Int = withContext(Dispatchers.IO) {
         if (tracks.isEmpty()) return@withContext 0
         val existingIds = favoriteDao.observeFavoriteIds().first().toSet()
-        var addedCount = 0
-        tracks.reversed().forEach { track ->
-            if (track.id !in existingIds) {
-                favoriteDao.insertFavorite(FavoriteTrackEntity.fromDomain(track))
-                addedCount++
-            }
+        val toInsert = tracks
+            .reversed()
+            .filter { it.id !in existingIds }
+            .distinctBy { it.id }
+            .map { FavoriteTrackEntity.fromDomain(it) }
+        if (toInsert.isNotEmpty()) {
+            favoriteDao.insertFavorites(toInsert)
         }
-        addedCount
+        toInsert.size
     }
 
     override suspend fun mergeHistoryTracks(tracks: List<Track>): Int = withContext(Dispatchers.IO) {
         if (tracks.isEmpty()) return@withContext 0
         val existingIds = historyDao.observeHistory().first().map { it.id }.toSet()
-        var addedCount = 0
-        tracks.reversed().forEach { track ->
-            if (track.id !in existingIds) {
-                historyDao.upsertHistory(HistoryTrackEntity.fromDomain(track))
-                addedCount++
-            }
+        val toInsert = tracks
+            .reversed()
+            .filter { it.id !in existingIds }
+            .distinctBy { it.id }
+            .map { HistoryTrackEntity.fromDomain(it) }
+        if (toInsert.isNotEmpty()) {
+            historyDao.upsertHistories(toInsert)
         }
-        addedCount
+        toInsert.size
     }
 
     override suspend fun mergePlaylist(

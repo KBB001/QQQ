@@ -107,7 +107,9 @@ class YouTubeMusicAccountApi @Inject constructor(
                 val webLl = runCatching {
                     browseTrackCollection(account, browseId = "VLLM", useWebClient = true)
                 }
+                val webTracks = webLl.getOrNull()
                 when {
+                    !webTracks.isNullOrEmpty() -> webTracks
                     primary != null -> primary
                     ytMusicLl != null -> ytMusicLl
                     else -> webLl.getOrThrow()
@@ -377,9 +379,11 @@ class YouTubeMusicAccountApi @Inject constructor(
             }.getOrNull() ?: break
             val newTracks = extractTracksRecursive(nextJson)
             if (newTracks.isEmpty()) break
+            val sizeBefore = collected.size
             newTracks.forEach { track ->
                 collected.putIfAbsent(track.id, track)
             }
+            if (collected.size == sizeBefore) break
             val upcoming = extractNextContinuation(nextJson)
             if (upcoming == nextContinuation) break
             nextContinuation = upcoming
@@ -502,6 +506,9 @@ class YouTubeMusicAccountApi @Inject constructor(
                 val detail = runCatching {
                     JSONObject(raw).optJSONObject("error")?.optNonNullString("message").orEmpty()
                 }.getOrDefault("")
+                    .replace(Regex("[\\r\\n]+"), " ")
+                    .trim()
+                    .take(180)
                 val msg = if (detail.isNotBlank()) {
                     "Ошибка YouTube API (${response.code}): $detail"
                 } else {

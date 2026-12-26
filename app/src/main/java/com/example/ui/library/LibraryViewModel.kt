@@ -276,7 +276,7 @@ class PlaylistDetailViewModel @Inject constructor(
             downloadedIds = dl.downloadedIds,
             downloadingIds = dl.downloadingIds,
             downloadProgress = dl.downloadProgress,
-            isBatchDownloading = playlistDownloading || dl.isBatchDownloading,
+            isBatchDownloading = playlistDownloading,
             playbackState = playbackState
         )
     }.stateIn(

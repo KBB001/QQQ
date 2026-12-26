@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.example.core.common.FriendlyErrorMapper
+import com.example.domain.model.DownloadQueueItem
+import com.example.domain.model.DownloadQueueStatus
 import com.example.domain.model.Track
 import com.example.domain.model.TrackDownloadProgress
 import com.example.domain.repository.LibraryRepository
@@ -67,6 +69,9 @@ class TrackDownloadManager @Inject constructor(
 
     private val _isBatchDownloading = MutableStateFlow(false)
     val isBatchDownloading: StateFlow<Boolean> = _isBatchDownloading.asStateFlow()
+
+    private val _queueItems = MutableStateFlow<List<DownloadQueueItem>>(emptyList())
+    val queueItems: StateFlow<List<DownloadQueueItem>> = _queueItems.asStateFlow()
 
     private val offlineDir: File
         get() = File(context.filesDir, "offline_tracks").apply { mkdirs() }
@@ -158,6 +163,7 @@ class TrackDownloadManager @Inject constructor(
         waiterToCancel?.complete(
             Result.failure(CancellationException("Загрузка отменена"))
         )
+        _queueItems.update { list -> list.filterNot { it.track.id == trackId && it.status != DownloadQueueStatus.COMPLETED } }
         updateBatchFlag()
     }
 
@@ -177,7 +183,30 @@ class TrackDownloadManager @Inject constructor(
         waitersToCancel.forEach { waiter ->
             waiter.complete(Result.failure(CancellationException("Загрузка отменена")))
         }
+        _queueItems.update { list -> list.filter { it.status == DownloadQueueStatus.COMPLETED } }
         updateBatchFlag()
+    }
+
+    fun retryFailed(trackId: String) {
+        val failed = _queueItems.value.firstOrNull {
+            it.track.id == trackId && (it.status == DownloadQueueStatus.FAILED || it.status == DownloadQueueStatus.CANCELLED)
+        } ?: return
+        enqueueTrack(failed.track)
+    }
+
+    fun retryAllFailed(): Int {
+        val failedTracks = _queueItems.value
+            .filter { it.status == DownloadQueueStatus.FAILED || it.status == DownloadQueueStatus.CANCELLED }
+            .map { it.track }
+        return if (failedTracks.isEmpty()) 0 else enqueueBatch(failedTracks)
+    }
+
+    fun clearFinishedItems() {
+        _queueItems.update { list ->
+            list.filter {
+                it.status == DownloadQueueStatus.QUEUED || it.status == DownloadQueueStatus.DOWNLOADING
+            }
+        }
     }
 
     private fun enqueueIfAbsent(track: Track, startService: Boolean): Boolean {
@@ -228,7 +257,42 @@ class TrackDownloadManager @Inject constructor(
         _downloadProgress.update { map ->
             map + (track.id to TrackDownloadProgress(trackId = track.id, title = track.title))
         }
+        upsertQueueItem(
+            DownloadQueueItem(
+                track = track,
+                status = DownloadQueueStatus.QUEUED,
+                fraction = 0f,
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                errorMessage = null
+            )
+        )
         return QueuedRequest(track, attemptId, deferred)
+    }
+
+    private fun upsertQueueItem(item: DownloadQueueItem) {
+        _queueItems.update { current ->
+            val idx = current.indexOfFirst { it.track.id == item.track.id }
+            if (idx >= 0) {
+                current.toMutableList().apply { set(idx, item) }
+            } else {
+                (listOf(item) + current).take(MAX_QUEUE_HISTORY_ITEMS)
+            }
+        }
+    }
+
+    private fun updateQueueItem(
+        trackId: String,
+        transform: (DownloadQueueItem) -> DownloadQueueItem
+    ) {
+        _queueItems.update { current ->
+            val idx = current.indexOfFirst { it.track.id == trackId }
+            if (idx < 0) {
+                current
+            } else {
+                current.toMutableList().apply { set(idx, transform(get(idx))) }
+            }
+        }
     }
 
     private fun updateBatchFlag() {
@@ -260,6 +324,13 @@ class TrackDownloadManager @Inject constructor(
     private suspend fun executeDownload(track: Track, attemptId: Long): Result<Unit> {
         var tempFile: File? = null
         try {
+            updateQueueItem(track.id) {
+                it.copy(
+                    status = DownloadQueueStatus.DOWNLOADING,
+                    errorMessage = null,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
             val quality = settingsRepository.settings.first().audioQuality
             val cachedUrl = track.streamUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
             val candidates = if (cachedUrl != null) {
@@ -377,11 +448,35 @@ class TrackDownloadManager @Inject constructor(
                 filePath = targetFile.absolutePath,
                 fileSizeBytes = savedSize
             )
+            updateQueueItem(track.id) {
+                it.copy(
+                    status = DownloadQueueStatus.COMPLETED,
+                    fraction = 1f,
+                    downloadedBytes = savedSize,
+                    totalBytes = savedSize,
+                    errorMessage = null,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
             return Result.success(Unit)
         } catch (e: CancellationException) {
+            updateQueueItem(track.id) {
+                it.copy(
+                    status = DownloadQueueStatus.CANCELLED,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
             return Result.failure(e)
         } catch (e: Exception) {
-            return Result.failure(IOException(FriendlyErrorMapper.map(e, "Не удалось скачать трек"), e))
+            val friendly = FriendlyErrorMapper.map(e, "Не удалось скачать трек")
+            updateQueueItem(track.id) {
+                it.copy(
+                    status = DownloadQueueStatus.FAILED,
+                    errorMessage = friendly,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            return Result.failure(IOException(friendly, e))
         } finally {
             if (tempFile?.exists() == true) {
                 tempFile.delete()
@@ -457,6 +552,15 @@ class TrackDownloadManager @Inject constructor(
                                         )
                                         )
                                 }
+                                updateQueueItem(trackId) {
+                                    it.copy(
+                                        status = DownloadQueueStatus.DOWNLOADING,
+                                        fraction = fraction,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = totalBytes,
+                                        updatedAtMs = now
+                                    )
+                                }
                             }
                         }
                     }
@@ -480,6 +584,7 @@ class TrackDownloadManager @Inject constructor(
     companion object {
         internal const val MIN_VALID_AUDIO_BYTES = 16L * 1024L
         private const val PROGRESS_EMIT_INTERVAL_MS = 180L
+        private const val MAX_QUEUE_HISTORY_ITEMS = 120
         internal val SUPPORTED_AUDIO_EXTENSIONS = listOf("m4a", "webm", "mp3", "ogg")
 
         internal fun isDownloadComplete(downloadedBytes: Long, expectedTotalBytes: Long): Boolean {

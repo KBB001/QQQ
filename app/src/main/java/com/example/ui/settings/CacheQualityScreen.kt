@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,6 +57,7 @@ import com.example.ui.components.SonoraSettingsSwitchRow
 fun CacheQualityScreen(
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onOpenDownloadsQueue: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -95,7 +95,7 @@ fun CacheQualityScreen(
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onError
                     ),
                     modifier = Modifier.testTag("confirm_clear_offline_downloads_button")
                 ) {
@@ -215,7 +215,7 @@ fun CacheQualityScreen(
                                 }
                                 val remainingRatio = (1f - offlineRatio - streamRatio).coerceAtLeast(0f)
                                 if (totalBytes == 0L || remainingRatio > 0.01f) {
-                                    Spacer(modifier = Modifier.weight(remainingRatio.coerceAtLeast(1f)))
+                                    Spacer(modifier = Modifier.weight(remainingRatio.coerceAtLeast(0.01f)))
                                 }
                             }
 
@@ -333,6 +333,16 @@ fun CacheQualityScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SonoraSectionTitle(title = "УПРАВЛЕНИЕ КЭШЕМ И ЗАГРУЗКАМИ")
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
+                        SonoraSettingsActionRow(
+                            title = "Очередь загрузок",
+                            subtitle = "Прогресс, повторы и история офлайн-скачиваний",
+                            valueText = "Открыть",
+                            icon = SonoraIcons.FileDownload,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenDownloadsQueue,
+                            modifier = Modifier.testTag("cache_quality_open_downloads_queue_button")
+                        )
+                        SonoraSettingsDivider()
                         SonoraSettingsSwitchRow(
                             title = "Автоматическая загрузка избранного",
                             subtitle = "Скачивать треки из Избранного по Wi-Fi",

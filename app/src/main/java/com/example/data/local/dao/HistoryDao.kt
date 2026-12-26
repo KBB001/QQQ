@@ -15,6 +15,9 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHistory(track: HistoryTrackEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHistories(tracks: List<HistoryTrackEntity>)
+
     @Query("DELETE FROM history_tracks")
     suspend fun clearHistory()
 }

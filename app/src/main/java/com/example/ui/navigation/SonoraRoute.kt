@@ -41,4 +41,10 @@ sealed interface SonoraRoute {
 
     @Serializable
     data object SecuritySettings : SonoraRoute
+
+    @Serializable
+    data object DownloadsQueue : SonoraRoute
+
+    @Serializable
+    data object TasteProfile : SonoraRoute
 }

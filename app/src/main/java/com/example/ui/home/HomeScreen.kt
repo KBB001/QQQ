@@ -53,6 +53,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
@@ -98,13 +101,17 @@ fun HomeScreen(
     onOpenNowPlaying: () -> Unit = {},
     onOpenLibraryPlaylists: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    onOpenTasteProfile: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var trackForPlaylistDialog by remember { mutableStateOf<Track?>(null) }
     var trackForActionsSheet by remember { mutableStateOf<Pair<Track, List<Track>>?>(null) }
 
-    val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    var currentHour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    }
     val greeting = remember(currentHour) {
         when (currentHour) {
             in 5..11 -> "Доброе утро"
@@ -199,6 +206,7 @@ fun HomeScreen(
                     greeting = greeting,
                     account = uiState.activeAccount,
                     onSearchClick = onNavigateToSearch,
+                    onTasteProfileClick = onOpenTasteProfile,
                     onAccountClick = onOpenSettings
                 )
             }
@@ -644,6 +652,7 @@ private fun HomeSectionHeader(
 private fun HomeTopHeader(
     greeting: String,
     account: YouTubeAccount?,
+    onTasteProfileClick: () -> Unit,
     onSearchClick: () -> Unit,
     onAccountClick: () -> Unit
 ) {
@@ -675,9 +684,32 @@ private fun HomeTopHeader(
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = onTasteProfileClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("home_taste_profile_button")
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = SonoraIcons.GraphicEq,
+                            contentDescription = "Статистика и вкусы",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
             IconButton(
                 onClick = onSearchClick,
                 modifier = Modifier
@@ -853,7 +885,7 @@ private fun HeroBannerCard(
                     SonoraPillBadge(
                         text = badgeText,
                         containerColor = Color(0xB8090B0E),
-                        contentColor = MaterialTheme.colorScheme.primary
+                        contentColor = Color(0xFF00E676)
                     )
 
                     if (currentTrack == null && dailyMixTracks.isNotEmpty()) {
