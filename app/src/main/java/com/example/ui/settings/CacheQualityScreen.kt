@@ -39,11 +39,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.core.common.DurationFormatter
 import com.example.domain.model.AudioQuality
 import com.example.ui.components.SonoraCard
@@ -61,6 +64,7 @@ fun CacheQualityScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var showClearDownloadsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -71,15 +75,20 @@ fun CacheQualityScreen(
     val streamCacheLabel = DurationFormatter.formatBytes(uiState.cacheSizeBytes)
     val offlineBytesLabel = DurationFormatter.formatBytes(uiState.offlineDownloadsBytes)
     val totalStorageLabel = DurationFormatter.formatBytes(totalBytes)
+    val offlineTracksLabel = DurationFormatter.formatTrackCount(uiState.offlineTracksCount)
 
     if (showClearDownloadsDialog) {
         AlertDialog(
             onDismissRequest = { showClearDownloadsDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("Удалить все офлайн-треки?") },
+            title = { Text(stringResource(R.string.cache_delete_offline_title)) },
             text = {
                 Text(
-                    text = "Будет удалено ${DurationFormatter.formatTrackCount(uiState.offlineTracksCount)} ($offlineBytesLabel) с памяти устройства. Избранное и плейлисты сохранятся.",
+                    text = stringResource(
+                        R.string.cache_delete_offline_body,
+                        offlineTracksLabel,
+                        offlineBytesLabel
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -89,7 +98,7 @@ fun CacheQualityScreen(
                     onClick = {
                         showClearDownloadsDialog = false
                         viewModel.clearOfflineDownloads { removed ->
-                            onShowMessage("Удалено офлайн-треков: $removed")
+                            onShowMessage(context.getString(R.string.cache_deleted_count, removed))
                         }
                     },
                     shape = CircleShape,
@@ -99,12 +108,12 @@ fun CacheQualityScreen(
                     ),
                     modifier = Modifier.testTag("confirm_clear_offline_downloads_button")
                 ) {
-                    Text("Удалить", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.action_delete), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearDownloadsDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         )
@@ -117,7 +126,7 @@ fun CacheQualityScreen(
             .navigationBarsPadding()
     ) {
         SonoraSubScreenTopBar(
-            title = "Качество кэша и память",
+            title = stringResource(R.string.cache_screen_title),
             onBack = onBack,
             backTestTag = "cache_quality_back_button"
         )
@@ -129,7 +138,7 @@ fun CacheQualityScreen(
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SonoraSectionTitle(title = "ИСПОЛЬЗОВАНИЕ ПАМЯТИ")
+                    SonoraSectionTitle(title = stringResource(R.string.cache_storage_usage_header))
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -160,15 +169,18 @@ fun CacheQualityScreen(
                                     }
                                     Column {
                                         Text(
-                                            text = "Занято Sonora",
+                                            text = stringResource(R.string.cache_used_by_sonora),
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
                                             text = if (uiState.offlineTracksCount > 0) {
-                                                "${DurationFormatter.formatTrackCount(uiState.offlineTracksCount)} в офлайн-доступе"
+                                                stringResource(
+                                                    R.string.cache_offline_available_fmt,
+                                                    offlineTracksLabel
+                                                )
                                             } else {
-                                                "Офлайн-загрузок пока нет"
+                                                stringResource(R.string.cache_no_offline_yet)
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -233,7 +245,7 @@ fun CacheQualityScreen(
                                             .background(MaterialTheme.colorScheme.primary)
                                     )
                                     Text(
-                                        text = "Офлайн: $offlineBytesLabel",
+                                        text = stringResource(R.string.cache_offline_chip, offlineBytesLabel),
                                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -249,7 +261,7 @@ fun CacheQualityScreen(
                                             .background(MaterialTheme.colorScheme.secondary)
                                     )
                                     Text(
-                                        text = "Потоковый кэш: $streamCacheLabel",
+                                        text = stringResource(R.string.cache_stream_chip, streamCacheLabel),
                                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -262,26 +274,26 @@ fun CacheQualityScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SonoraSectionTitle(title = "КАЧЕСТВО АУДИОПОТОКА И ОФЛАЙН-ФАЙЛОВ")
+                    SonoraSectionTitle(title = stringResource(R.string.cache_quality_header))
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                         AudioQuality.entries.forEachIndexed { index, quality ->
                             val selected = uiState.settings.audioQuality == quality
                             val title = when (quality) {
-                                AudioQuality.HIGH -> "Высокое (максимальный поток)"
-                                AudioQuality.BALANCED -> "Сбалансированное"
-                                AudioQuality.DATA_SAVER -> "Экономия трафика"
+                                AudioQuality.HIGH -> stringResource(R.string.quality_high_title)
+                                AudioQuality.BALANCED -> stringResource(R.string.quality_balanced_title)
+                                AudioQuality.DATA_SAVER -> stringResource(R.string.quality_saver_title)
                             }
                             val subtitle = when (quality) {
-                                AudioQuality.HIGH -> "Максимальный битрейт • до 320 kbps"
-                                AudioQuality.BALANCED -> "Оптимальный баланс • ~128 kbps"
-                                AudioQuality.DATA_SAVER -> "Минимальный расход трафика • ~64 kbps"
+                                AudioQuality.HIGH -> stringResource(R.string.quality_high_sub)
+                                AudioQuality.BALANCED -> stringResource(R.string.quality_balanced_sub)
+                                AudioQuality.DATA_SAVER -> stringResource(R.string.quality_saver_sub)
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
                                         viewModel.setAudioQuality(quality)
-                                        onShowMessage("Качество: $title")
+                                        onShowMessage(context.getString(R.string.quality_selected_toast, title))
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp)
                                     .testTag("quality_option_${quality.name}"),
@@ -291,7 +303,7 @@ fun CacheQualityScreen(
                                     selected = selected,
                                     onClick = {
                                         viewModel.setAudioQuality(quality)
-                                        onShowMessage("Качество: $title")
+                                        onShowMessage(context.getString(R.string.quality_selected_toast, title))
                                     },
                                     colors = RadioButtonDefaults.colors(
                                         selectedColor = MaterialTheme.colorScheme.primary,
@@ -330,12 +342,12 @@ fun CacheQualityScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SonoraSectionTitle(title = "УПРАВЛЕНИЕ КЭШЕМ И ЗАГРУЗКАМИ")
+                    SonoraSectionTitle(title = stringResource(R.string.cache_management_header))
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                         SonoraSettingsActionRow(
-                            title = "Очередь загрузок",
-                            subtitle = "Прогресс, повторы и история офлайн-скачиваний",
-                            valueText = "Открыть",
+                            title = stringResource(R.string.download_queue_title),
+                            subtitle = stringResource(R.string.cache_download_queue_sub),
+                            valueText = stringResource(R.string.action_open),
                             icon = SonoraIcons.FileDownload,
                             iconTint = MaterialTheme.colorScheme.primary,
                             onClick = onOpenDownloadsQueue,
@@ -343,37 +355,41 @@ fun CacheQualityScreen(
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsSwitchRow(
-                            title = "Автоматическая загрузка избранного",
-                            subtitle = "Скачивать треки из Избранного по Wi-Fi",
+                            title = stringResource(R.string.cache_auto_download_title),
+                            subtitle = stringResource(R.string.cache_auto_download_sub),
                             icon = SonoraIcons.DownloadForOffline,
                             checked = uiState.settings.autoDownloadFavoritesWifi,
                             onCheckedChange = { enabled ->
                                 viewModel.setAutoDownloadFavoritesWifi(enabled)
                                 onShowMessage(
-                                    if (enabled) "Автозагрузка избранного по Wi-Fi включена"
-                                    else "Автозагрузка избранного отключена"
+                                    context.getString(
+                                        if (enabled) R.string.cache_auto_download_on
+                                        else R.string.cache_auto_download_off
+                                    )
                                 )
                             },
                             testTag = "toggle_auto_download_favorites_wifi"
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsActionRow(
-                            title = "Очистить потоковый кэш",
-                            subtitle = "Удалить временный буфер стриминга (до 256 МБ LRU)",
+                            title = stringResource(R.string.settings_clear_stream_cache_title),
+                            subtitle = stringResource(R.string.cache_clear_stream_sub),
                             valueText = streamCacheLabel,
                             icon = SonoraIcons.CleaningServices,
                             onClick = {
-                                viewModel.clearCache { onShowMessage("Потоковый кэш очищен") }
+                                viewModel.clearCache {
+                                    onShowMessage(context.getString(R.string.settings_stream_cache_cleared))
+                                }
                             },
                             modifier = Modifier.testTag("cache_quality_clear_button")
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsActionRow(
-                            title = "Удалить все офлайн-треки",
+                            title = stringResource(R.string.cache_delete_all_offline_title),
                             subtitle = if (uiState.offlineTracksCount > 0) {
-                                "Освободить память от ${DurationFormatter.formatTrackCount(uiState.offlineTracksCount)}"
+                                stringResource(R.string.cache_free_memory_sub, offlineTracksLabel)
                             } else {
-                                "Нет сохранённых офлайн-треков"
+                                stringResource(R.string.cache_no_saved_offline)
                             },
                             valueText = offlineBytesLabel,
                             icon = SonoraIcons.DeleteOutline,
@@ -386,7 +402,7 @@ fun CacheQualityScreen(
                                 if (uiState.offlineTracksCount > 0) {
                                     showClearDownloadsDialog = true
                                 } else {
-                                    onShowMessage("Нет скачанных треков для удаления")
+                                    onShowMessage(context.getString(R.string.cache_no_offline_to_delete))
                                 }
                             },
                             modifier = Modifier.testTag("cache_quality_clear_downloads_button")

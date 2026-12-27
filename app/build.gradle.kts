@@ -123,6 +123,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
+  implementation("androidx.appcompat:appcompat:1.7.0")
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.palette.ktx)
   implementation(libs.androidx.glance.appwidget)

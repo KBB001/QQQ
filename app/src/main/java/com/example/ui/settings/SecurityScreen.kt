@@ -44,12 +44,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.R
 import com.example.core.common.ApkInstaller
 import com.example.ui.components.SonoraCard
 import com.example.ui.components.SonoraIcons
@@ -77,12 +79,13 @@ fun SecurityScreen(
         ApkInstaller.getInstalledSignatureFingerprint(context)
     }
 
-    val lastUpdateCheckLabel = remember(uiState.settings.lastUpdateCheckAtMs) {
+    val notCheckedYetLabel = stringResource(R.string.security_not_checked_yet)
+    val lastUpdateCheckLabel = remember(uiState.settings.lastUpdateCheckAtMs, notCheckedYetLabel) {
         val ts = uiState.settings.lastUpdateCheckAtMs
         if (ts > 0L) {
-            SimpleDateFormat("d MMM, HH:mm", Locale.forLanguageTag("ru")).format(Date(ts))
+            SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(ts))
         } else {
-            "Ещё не проверялось"
+            notCheckedYetLabel
         }
     }
 
@@ -90,10 +93,10 @@ fun SecurityScreen(
         AlertDialog(
             onDismissRequest = { showWipeDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("Очистить личные данные и сессии?") },
+            title = { Text(stringResource(R.string.security_clear_personal_title)) },
             text = {
                 Text(
-                    text = "Будут удалены токены YouTube Music, cookies браузера, история прослушивания и поиска, очередь воспроизведения и временный потоковый кэш. Скачанные офлайн-треки и плейлисты останутся.",
+                    text = stringResource(R.string.security_clear_personal_body),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -111,12 +114,12 @@ fun SecurityScreen(
                     ),
                     modifier = Modifier.testTag("confirm_security_wipe_button")
                 ) {
-                    Text("Очистить", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.action_clear), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showWipeDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         )
@@ -129,7 +132,7 @@ fun SecurityScreen(
             .navigationBarsPadding()
     ) {
         SonoraSubScreenTopBar(
-            title = "Безопасность и защита",
+            title = stringResource(R.string.security_screen_title),
             onBack = onBack,
             backTestTag = "security_screen_back_button"
         )
@@ -165,12 +168,12 @@ fun SecurityScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Защита данных активна",
+                                    text = stringResource(R.string.security_shield_active),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "TLS 1.2+ • Локальное шифрование • Проверка подписи",
+                                    text = stringResource(R.string.security_shield_sub),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -182,12 +185,18 @@ fun SecurityScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SecurityStatusPill(
-                                label = if (uiState.databaseEncrypted) "База AES-256" else "База защищена",
+                                label = stringResource(
+                                    if (uiState.databaseEncrypted) R.string.security_db_aes
+                                    else R.string.security_db_protected
+                                ),
                                 active = uiState.databaseEncrypted,
                                 modifier = Modifier.weight(1f)
                             )
                             SecurityStatusPill(
-                                label = if (uiState.keystoreBacked) "Keystore активен" else "Ключ изолирован",
+                                label = stringResource(
+                                    if (uiState.keystoreBacked) R.string.security_keystore_active
+                                    else R.string.security_key_isolated
+                                ),
                                 active = uiState.keystoreBacked,
                                 modifier = Modifier.weight(1f)
                             )
@@ -198,26 +207,25 @@ fun SecurityScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SonoraSectionTitle(title = "ШИФРОВАНИЕ И ПРИВАТНОСТЬ")
+                    SonoraSectionTitle(title = stringResource(R.string.security_section_encryption))
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                         SonoraSettingsActionRow(
-                            title = "База медиатеки и сессии",
-                            subtitle = if (uiState.keystoreBacked) {
-                                "Ключи защищены в Android Keystore"
-                            } else {
-                                "Локальное шифрование AES-256-GCM"
-                            },
+                            title = stringResource(R.string.security_db_and_sessions),
+                            subtitle = stringResource(
+                                if (uiState.keystoreBacked) R.string.security_keys_keystore
+                                else R.string.security_aes_gcm
+                            ),
                             valueText = if (uiState.databaseEncrypted) "SQLCipher" else "AES-256",
                             icon = SonoraIcons.Lock,
                             iconTint = MaterialTheme.colorScheme.primary,
                             onClick = {
-                                onShowMessage("Медиатека, аккаунт и очередь зашифрованы на устройстве")
+                                onShowMessage(context.getString(R.string.security_db_encrypted_sub))
                             }
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsSwitchRow(
-                            title = "Шифровать резервные копии",
-                            subtitle = "Защищать экспортируемые файлы паролем (AES-256)",
+                            title = stringResource(R.string.security_encrypt_backups),
+                            subtitle = stringResource(R.string.security_encrypt_backups_sub),
                             icon = SonoraIcons.Key,
                             checked = uiState.settings.encryptBackupsEnabled,
                             onCheckedChange = viewModel::setEncryptBackupsEnabled,
@@ -225,8 +233,8 @@ fun SecurityScreen(
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsSwitchRow(
-                            title = "Защита экрана от снимков",
-                            subtitle = "Блокировать скриншоты и скрывать превью в списке задач",
+                            title = stringResource(R.string.security_screen_protection),
+                            subtitle = stringResource(R.string.security_screen_protection_sub),
                             icon = SonoraIcons.VisibilityOff,
                             checked = uiState.settings.screenSecurityEnabled,
                             onCheckedChange = viewModel::setScreenSecurityEnabled,
@@ -238,24 +246,24 @@ fun SecurityScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SonoraSectionTitle(title = "СЕТЕВАЯ БЕЗОПАСНОСТЬ")
+                    SonoraSectionTitle(title = stringResource(R.string.security_section_network))
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                         SonoraSettingsActionRow(
-                            title = "Строгий протокол HTTPS",
-                            subtitle = "Разрешён только TLS 1.2 / 1.3; открытый HTTP и небезопасные редиректы заблокированы",
+                            title = stringResource(R.string.security_https_title),
+                            subtitle = stringResource(R.string.security_https_sub),
                             valueText = "TLS 1.2+",
                             icon = SonoraIcons.Shield,
                             iconTint = MaterialTheme.colorScheme.primary,
                             onClick = {
-                                onShowMessage("Все сетевые соединения работают исключительно по HTTPS (TLS 1.2+)")
+                                onShowMessage(context.getString(R.string.security_https_all_ok))
                             }
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsActionRow(
-                            title = "Заблокировано HTTP-попыток",
+                            title = stringResource(R.string.security_blocked_http_title),
                             subtitle = uiState.lastBlockedHost?.let { host ->
-                                "Последний заблокированный хост: $host"
-                            } ?: "Незащищённых переходов за сессию не зафиксировано",
+                                stringResource(R.string.security_last_blocked_host, host)
+                            } ?: stringResource(R.string.security_no_insecure_session),
                             valueText = uiState.blockedInsecureCount.toString(),
                             icon = SonoraIcons.WifiOff,
                             iconTint = if (uiState.blockedInsecureCount > 0) {
@@ -265,8 +273,12 @@ fun SecurityScreen(
                             },
                             onClick = {
                                 val message = uiState.lastBlockedHost?.let { host ->
-                                    "Заблокировано небезопасных HTTP-попыток: ${uiState.blockedInsecureCount} (последний хост: $host)"
-                                } ?: "За текущую сессию небезопасных HTTP-соединений не обнаружено"
+                                    context.getString(
+                                        R.string.security_blocked_http_full,
+                                        uiState.blockedInsecureCount,
+                                        host
+                                    )
+                                } ?: context.getString(R.string.security_no_http_found)
                                 onShowMessage(message)
                             }
                         )
@@ -276,11 +288,11 @@ fun SecurityScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SonoraSectionTitle(title = "ОБНОВЛЕНИЯ И ЦЕЛОСТНОСТЬ")
+                    SonoraSectionTitle(title = stringResource(R.string.security_section_updates))
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                         SonoraSettingsSwitchRow(
-                            title = "Автопроверка обновлений",
-                            subtitle = "Проверять новые версии каждые 24 часа и сверять SHA-256",
+                            title = stringResource(R.string.security_auto_updates),
+                            subtitle = stringResource(R.string.security_auto_updates_sub),
                             icon = Icons.Rounded.Refresh,
                             checked = uiState.settings.autoCheckUpdatesEnabled,
                             onCheckedChange = viewModel::setAutoCheckUpdatesEnabled,
@@ -288,24 +300,29 @@ fun SecurityScreen(
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsActionRow(
-                            title = "Подпись APK и версия",
-                            subtitle = "Последняя проверка: $lastUpdateCheckLabel",
+                            title = stringResource(R.string.security_apk_sig_title),
+                            subtitle = stringResource(R.string.security_last_check, lastUpdateCheckLabel),
                             valueText = signatureFingerprint ?: "v${BuildConfig.VERSION_NAME}",
                             icon = SonoraIcons.Key,
                             onClick = onOpenAppUpdate
                         )
                         SonoraSettingsDivider()
                         SonoraSettingsActionRow(
-                            title = if (uiState.isCheckingUpdates) "Проверка релизов..." else "Проверить обновления сейчас",
-                            subtitle = "Перейти к установке обновлений безопасности",
-                            valueText = if (uiState.isCheckingUpdates) "..." else "Проверить",
+                            title = stringResource(
+                                if (uiState.isCheckingUpdates) R.string.security_checking_releases
+                                else R.string.security_check_updates_now
+                            ),
+                            subtitle = stringResource(R.string.security_go_to_updates),
+                            valueText = if (uiState.isCheckingUpdates) "..." else stringResource(R.string.action_check),
                             icon = Icons.Rounded.Refresh,
                             iconTint = MaterialTheme.colorScheme.primary,
                             onClick = {
                                 viewModel.checkForUpdatesNow(
                                     onUpToDateOrError = onShowMessage,
                                     onUpdateAvailable = { version ->
-                                        onShowMessage("Доступно обновление $version")
+                                        onShowMessage(
+                                            context.getString(R.string.security_update_available_banner, version)
+                                        )
                                         onOpenAppUpdate()
                                     }
                                 )
@@ -318,12 +335,15 @@ fun SecurityScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SonoraSectionTitle(title = "УПРАВЛЕНИЕ ДАННЫМИ")
+                    SonoraSectionTitle(title = stringResource(R.string.security_section_data))
                     SonoraCard(modifier = Modifier.fillMaxWidth()) {
                         SonoraSettingsActionRow(
-                            title = if (uiState.isWipingData) "Очистка данных..." else "Очистить личные данные и сессии",
-                            subtitle = "Удалить аккаунт YouTube, cookies, историю и очередь",
-                            valueText = "Сброс",
+                            title = stringResource(
+                                if (uiState.isWipingData) R.string.security_clearing_data
+                                else R.string.security_clear_personal_row
+                            ),
+                            subtitle = stringResource(R.string.security_clear_personal_row_sub),
+                            valueText = stringResource(R.string.action_reset),
                             icon = SonoraIcons.DeleteOutline,
                             iconTint = MaterialTheme.colorScheme.error,
                             onClick = {

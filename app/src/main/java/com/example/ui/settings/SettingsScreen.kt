@@ -53,6 +53,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.material3.RadioButton
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,6 +128,7 @@ fun SettingsScreen(
     var passwordError by remember { mutableStateOf<String?>(null) }
     var showLegalOverviewSheet by remember { mutableStateOf(false) }
     var showCookieConsentSheet by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
     var activeLegalDocument by remember { mutableStateOf<LegalDocumentType?>(null) }
 
     fun notifyRestoreSuccess(summary: com.example.data.repository.BackupRestoreSummary) {
@@ -1113,6 +1118,21 @@ fun SettingsScreen(
                     SonoraSettingsDivider()
 
                     SonoraSettingsActionRow(
+                        title = stringResource(R.string.settings_language),
+                        subtitle = "Қазақша, Русский, English",
+                        valueText = when (LocaleListCompat.getDefault().get(0)?.language) {
+                            "kk" -> "Қазақша"
+                            "ru" -> "Русский"
+                            else -> "English"
+                        },
+                        icon = SonoraIcons.Language,
+                        onClick = { showLanguageDialog = true },
+                        modifier = Modifier.testTag("open_language_dialog_button")
+                    )
+
+                    SonoraSettingsDivider()
+
+                    SonoraSettingsActionRow(
                         title = "Безопасность и защита",
                         subtitle = "Шифрование, HTTPS (TLS 1.2+), целостность и приватность",
                         valueText = if (uiState.settings.encryptBackupsEnabled) "TLS • AES" else "TLS 1.2+",
@@ -1195,6 +1215,49 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showLanguageDialog) {
+        AlertDialog(
+            onDismissRequest = { showLanguageDialog = false },
+            title = { Text(stringResource(R.string.language_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("kk" to "Қазақша", "ru" to "Русский", "en" to "English").forEach { (code, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    showLanguageDialog = false
+                                    AppCompatDelegate.setApplicationLocales(
+                                        LocaleListCompat.forLanguageTags(code)
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(
+                                selected = LocaleListCompat.getDefault().get(0)?.language == code,
+                                onClick = {
+                                    showLanguageDialog = false
+                                    AppCompatDelegate.setApplicationLocales(
+                                        LocaleListCompat.forLanguageTags(code)
+                                    )
+                                }
+                            )
+                            Text(text = label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLanguageDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 
