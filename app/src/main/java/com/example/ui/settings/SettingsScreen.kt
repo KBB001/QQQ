@@ -1218,6 +1218,7 @@ fun SettingsScreen(
     }
 
     if (showLanguageDialog) {
+        val activity = context.findActivity()
         AlertDialog(
             onDismissRequest = { showLanguageDialog = false },
             title = { Text(stringResource(R.string.language_dialog_title)) },
@@ -1233,7 +1234,7 @@ fun SettingsScreen(
                                     AppCompatDelegate.setApplicationLocales(
                                         LocaleListCompat.forLanguageTags(code)
                                     )
-                                    (context as? android.app.Activity)?.recreate()
+                                    activity?.recreate()
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1246,7 +1247,7 @@ fun SettingsScreen(
                                     AppCompatDelegate.setApplicationLocales(
                                         LocaleListCompat.forLanguageTags(code)
                                     )
-                                    (context as? android.app.Activity)?.recreate()
+                                    activity?.recreate()
                                 }
                             )
                             Text(text = label, style = MaterialTheme.typography.bodyLarge)
@@ -1307,4 +1308,13 @@ fun EqualizerSheetContent(
             onBandChange = onBandChange
         )
     }
+}
+
+private fun android.content.Context.findActivity(): android.app.Activity? {
+    var ctx = this
+    while (ctx is android.content.ContextWrapper) {
+        if (ctx is android.app.Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
