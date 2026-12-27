@@ -41,12 +41,19 @@ import com.example.core.common.DurationFormatter
 import com.example.domain.model.PlaybackProgress
 import kotlinx.coroutines.flow.StateFlow
 
+import androidx.compose.ui.graphics.Color
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NowPlayingSeekBar(
     progressFlow: StateFlow<PlaybackProgress>,
     fallbackDurationMs: Long,
-    onSeekTo: (Long) -> Unit
+    onSeekTo: (Long) -> Unit,
+    activeTrackColor: Color = MaterialTheme.colorScheme.primary,
+    inactiveTrackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+    thumbFillColor: Color = MaterialTheme.colorScheme.onBackground,
+    thumbBorderColor: Color = activeTrackColor,
+    timeColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
     val progress by progressFlow.collectAsStateWithLifecycle()
     val effectiveDurationMs = progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
@@ -59,13 +66,10 @@ internal fun NowPlayingSeekBar(
     val interactionSource = remember { MutableInteractionSource() }
     val isThumbDragged by interactionSource.collectIsDraggedAsState()
     val thumbSize by animateDpAsState(
-        targetValue = if (isDragging || isThumbDragged) 18.dp else 13.dp,
+        targetValue = if (isDragging || isThumbDragged) 17.dp else 12.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "seekbar_thumb_size"
     )
-    val activeTrackColor = MaterialTheme.colorScheme.primary
-    val inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
-    val thumbFillColor = MaterialTheme.colorScheme.onBackground
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Slider(
@@ -93,7 +97,7 @@ internal fun NowPlayingSeekBar(
                         modifier = Modifier
                             .size(thumbSize)
                             .shadow(
-                                elevation = if (isDragging) 6.dp else 2.dp,
+                                elevation = if (isDragging) 5.dp else 2.dp,
                                 shape = CircleShape,
                                 ambientColor = activeTrackColor,
                                 spotColor = activeTrackColor
@@ -101,7 +105,7 @@ internal fun NowPlayingSeekBar(
                             .background(color = thumbFillColor, shape = CircleShape)
                             .border(
                                 width = 2.dp,
-                                color = activeTrackColor,
+                                color = thumbBorderColor,
                                 shape = CircleShape
                             )
                     )
@@ -117,7 +121,7 @@ internal fun NowPlayingSeekBar(
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(4.dp)
+                            .height(3.5.dp)
                             .clip(CircleShape)
                     ) {
                         val range = (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
@@ -155,9 +159,8 @@ internal fun NowPlayingSeekBar(
             } else {
                 progress.positionMs
             }
-            val remainingMs = (effectiveDurationMs - displayedPosMs).coerceAtLeast(0L)
-            val remainingText = if (effectiveDurationMs > 0L) {
-                "-${DurationFormatter.formatMillis(remainingMs)}"
+            val totalText = if (effectiveDurationMs > 0L) {
+                DurationFormatter.formatMillis(effectiveDurationMs)
             } else {
                 "0:00"
             }
@@ -165,12 +168,12 @@ internal fun NowPlayingSeekBar(
             Text(
                 text = DurationFormatter.formatMillis(displayedPosMs),
                 style = timeStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = timeColor
             )
             Text(
-                text = remainingText,
+                text = totalText,
                 style = timeStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = timeColor
             )
         }
     }

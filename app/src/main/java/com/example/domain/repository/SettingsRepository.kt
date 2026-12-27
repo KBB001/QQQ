@@ -12,6 +12,7 @@ interface SettingsRepository {
     suspend fun setAudioQuality(quality: AudioQuality)
     suspend fun setThemeMode(themeMode: AppThemeMode)
     suspend fun setDynamicColorEnabled(enabled: Boolean)
+    suspend fun setVinylModeEnabled(enabled: Boolean)
     suspend fun setSkipSilenceEnabled(enabled: Boolean)
     suspend fun setAutoplayEnabled(enabled: Boolean)
     suspend fun setGaplessPlaybackEnabled(enabled: Boolean)

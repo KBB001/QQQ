@@ -77,28 +77,28 @@ fun TrackRowItem(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onPlayClick)
             .testTag("track_row_${track.id}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(18.dp),
         color = if (isCurrentTrack) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
         border = BorderStroke(
             width = 1.dp,
             color = if (isCurrentTrack) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
             } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
             }
         )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 10.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val context = LocalContext.current
@@ -111,8 +111,8 @@ fun TrackRowItem(
             }
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
             ) {
@@ -122,13 +122,13 @@ fun TrackRowItem(
                     placeholder = painterResource(R.drawable.img_default_cover),
                     error = painterResource(R.drawable.img_default_cover),
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(50.dp)
+                    modifier = Modifier.size(48.dp)
                 )
                 if (isCurrentTrack) {
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.60f)),
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.58f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -192,8 +192,8 @@ fun TrackRowItem(
                     } else if (track.durationSeconds > 0L) {
                         Text(
                             text = "• ${DurationFormatter.formatSeconds(track.durationSeconds)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                         )
                     }
                 }

@@ -120,7 +120,6 @@ fun PlaylistDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
     ) {
         Box(
             modifier = Modifier
@@ -129,8 +128,8 @@ fun PlaylistDetailScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                            MaterialTheme.colorScheme.background
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                            Color.Transparent
                         )
                     )
                 )
@@ -245,19 +244,19 @@ fun PlaylistDetailScreen(
                             error = painterResource(R.drawable.img_default_cover),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(176.dp)
-                                .clip(RoundedCornerShape(20.dp))
+                                .size(182.dp)
+                                .clip(RoundedCornerShape(26.dp))
                                 .border(
                                     width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                                    shape = RoundedCornerShape(20.dp)
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                                    shape = RoundedCornerShape(26.dp)
                                 )
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         )
 
                         Text(
                             text = playlist?.name ?: "Плейлист",
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center
                         )

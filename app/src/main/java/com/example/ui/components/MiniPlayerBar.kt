@@ -97,10 +97,11 @@ fun MiniPlayerBar(
                 dragOffsetPx = (dragOffsetPx + delta).coerceIn(-maxDragPx, maxDragPx)
             }
 
+            val capsuleShape = RoundedCornerShape(30.dp)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
                     .graphicsLayer { translationX = dragOffsetPx * 0.45f }
                     .draggable(
                         state = draggableState,
@@ -113,27 +114,27 @@ fun MiniPlayerBar(
                             dragOffsetPx = 0f
                         }
                     )
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(capsuleShape)
                     .clickable(onClick = onOpenNowPlaying)
                     .testTag("mini_player_bar"),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = capsuleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
                 border = BorderStroke(
                     width = 1.dp,
                     color = if (hasError) {
                         MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
                     } else {
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
                     }
                 ),
                 tonalElevation = 0.dp,
-                shadowElevation = 10.dp
+                shadowElevation = 12.dp
             ) {
-                Column {
+                Column(modifier = Modifier.clip(capsuleShape)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AsyncImage(
@@ -143,8 +144,8 @@ fun MiniPlayerBar(
                             error = painterResource(R.drawable.img_default_cover),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(42.dp)
+                                .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         )
 
@@ -156,7 +157,7 @@ fun MiniPlayerBar(
                         ) {
                             Text(
                                 text = track.title,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -193,11 +194,11 @@ fun MiniPlayerBar(
                             }
                         } else if (hasError) {
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .clip(CircleShape)
                                     .minimumInteractiveComponentSize()
                                     .clickable(onClick = onRetry)
                                     .testTag("mini_player_retry_button")
@@ -232,7 +233,7 @@ fun MiniPlayerBar(
                                 Surface(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(38.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -259,7 +260,7 @@ fun MiniPlayerBar(
                             Icon(
                                 imageVector = SonoraIcons.SkipNext,
                                 contentDescription = "Следующий трек",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -283,8 +284,8 @@ private fun MiniPlayerProgressIndicator(progressFlow: StateFlow<PlaybackProgress
         progress = { progress },
         modifier = Modifier
             .fillMaxWidth()
-            .height(2.dp),
+            .height(2.5.dp),
         color = MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
     )
 }

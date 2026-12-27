@@ -4,7 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -14,7 +14,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,10 +43,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -63,19 +66,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -84,7 +96,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -103,8 +117,22 @@ import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.SonoraCard
 import com.example.ui.components.SonoraIcons
 import com.example.ui.settings.EqualizerSheetContent
+import com.example.ui.theme.AcidLime
+import com.example.ui.theme.AcidLimeOnPrimary
+import com.example.ui.theme.LavenderAccent
+import com.example.ui.theme.ObsidianBackground
+import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.ObsidianSurfaceHighest
+import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarmCream
+import com.example.ui.theme.WarmCreamCard
+import com.example.ui.theme.WarmCreamInk
+import com.example.ui.theme.WarmCreamSubtle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -117,8 +145,10 @@ fun NowPlayingScreen(
     viewModel: PlayerViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val progress by viewModel.playbackProgress.collectAsStateWithLifecycle()
     val playback = uiState.playbackState
     val track = playback.currentTrack
+    val vinylMode = uiState.settings.vinylModeEnabled
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -131,7 +161,7 @@ fun NowPlayingScreen(
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
-    val defaultAccent = Color(0xFF0A3320)
+    val defaultAccent = Color(0xFF2B2240)
     var extractedAccent by remember { mutableStateOf(defaultAccent) }
 
     LaunchedEffect(track?.thumbnailUrl, defaultAccent) {
@@ -169,10 +199,70 @@ fun NowPlayingScreen(
     }
 
     val animatedBackdropTop by animateColorAsState(
-        targetValue = extractedAccent.copy(alpha = 0.68f),
-        animationSpec = tween(durationMillis = 650),
+        targetValue = if (vinylMode) WarmCream else extractedAccent.copy(alpha = 0.55f),
+        animationSpec = tween(durationMillis = 480),
         label = "player_backdrop_color"
     )
+    val animatedBg by animateColorAsState(
+        targetValue = if (vinylMode) WarmCream else ObsidianBackground,
+        animationSpec = tween(durationMillis = 360),
+        label = "player_bg"
+    )
+    val inkPrimary by animateColorAsState(
+        targetValue = if (vinylMode) WarmCreamInk else TextPrimary,
+        animationSpec = tween(durationMillis = 300),
+        label = "player_ink_primary"
+    )
+    val inkSecondary by animateColorAsState(
+        targetValue = if (vinylMode) WarmCreamSubtle else TextSecondary,
+        animationSpec = tween(durationMillis = 300),
+        label = "player_ink_secondary"
+    )
+    val pillContainer by animateColorAsState(
+        targetValue = if (vinylMode) WarmCreamCard else ObsidianSurfaceHigh,
+        animationSpec = tween(durationMillis = 300),
+        label = "player_pill_container"
+    )
+    val pillBorder by animateColorAsState(
+        targetValue = if (vinylMode) WarmCreamInk.copy(alpha = 0.08f) else OutlineSubtle,
+        animationSpec = tween(durationMillis = 300),
+        label = "player_pill_border"
+    )
+    val playBtnBg by animateColorAsState(
+        targetValue = if (vinylMode) WarmCreamInk else AcidLime,
+        animationSpec = tween(durationMillis = 300),
+        label = "player_play_bg"
+    )
+    val playBtnFg by animateColorAsState(
+        targetValue = if (vinylMode) WarmCream else AcidLimeOnPrimary,
+        animationSpec = tween(durationMillis = 300),
+        label = "player_play_fg"
+    )
+    val activeAccent by animateColorAsState(
+        targetValue = if (vinylMode) WarmCreamInk else AcidLime,
+        animationSpec = tween(durationMillis = 300),
+        label = "player_active_accent"
+    )
+
+    val currentLyricSnippet by remember(uiState.lyricsState, progress.positionMs) {
+        derivedStateOf {
+            when (val lyrics = uiState.lyricsState) {
+                is LyricsUiState.Success -> {
+                    val lines = lyrics.result.lines
+                    if (lines.isEmpty()) {
+                        "Текст песни"
+                    } else if (lyrics.result.isSynced) {
+                        val active = lines.lastOrNull { it.timeMs <= progress.positionMs } ?: lines.first()
+                        "«${active.text}»"
+                    } else {
+                        "«${lines.first().text}»"
+                    }
+                }
+                LyricsUiState.Loading -> "Загрузка текста..."
+                else -> "Текст песни"
+            }
+        }
+    }
 
     fun showNotice(message: String) {
         scope.launch {
@@ -200,9 +290,13 @@ fun NowPlayingScreen(
     }
 
     if (showQueueSheet) {
+        val queueSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
+            sheetState = queueSheetState,
             onDismissRequest = { showQueueSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
+            dragHandle = null,
+            containerColor = ObsidianBackground,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             NowPlayingQueueSheetContent(
                 playback = playback,
@@ -222,7 +316,15 @@ fun NowPlayingScreen(
                 onToggleFavorite = viewModel::toggleFavorite,
                 onCancelDownload = { trackId -> viewModel.cancelDownload(trackId, ::showNotice) },
                 onMoveQueueItem = viewModel::moveQueueItem,
-                onRemoveFromQueue = viewModel::removeFromQueue
+                onRemoveFromQueue = viewModel::removeFromQueue,
+                onDismiss = { showQueueSheet = false },
+                onOpenLyrics = {
+                    showQueueSheet = false
+                    showLyricsSheet = true
+                },
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onSkipPrevious = viewModel::skipPrevious,
+                onSkipNext = viewModel::skipNext
             )
         }
     }
@@ -231,19 +333,35 @@ fun NowPlayingScreen(
         val (defaultArtist, defaultTitle) = remember(track?.id) {
             if (track != null) viewModel.resolveDefaultLyricsFields(track) else "" to ""
         }
+        val lyricsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
+            sheetState = lyricsSheetState,
             onDismissRequest = { showLyricsSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
+            dragHandle = null,
+            containerColor = ObsidianBackground,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             LyricsSheetContent(
+                track = track,
                 trackKey = track?.id,
                 lyricsState = uiState.lyricsState,
+                playback = playback,
                 defaultArtist = defaultArtist,
                 defaultTitle = defaultTitle,
                 progressFlow = viewModel.playbackProgress,
+                vinylModeEnabled = vinylMode,
                 onSeekTo = viewModel::seekTo,
                 onRetry = viewModel::retryLyrics,
-                onManualSearch = viewModel::searchLyricsManually
+                onManualSearch = viewModel::searchLyricsManually,
+                onDismiss = { showLyricsSheet = false },
+                onOpenQueue = {
+                    showLyricsSheet = false
+                    showQueueSheet = true
+                },
+                onToggleVinylMode = { viewModel.setVinylModeEnabled(true) },
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onSkipPrevious = viewModel::skipPrevious,
+                onSkipNext = viewModel::skipNext
             )
         }
     }
@@ -302,15 +420,25 @@ fun NowPlayingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        animatedBackdropTop,
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.background
+            .background(animatedBg)
+            .drawBehind {
+                if (!vinylMode && size.width > 0f && size.height > 0f) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(animatedBackdropTop, Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.24f),
+                            radius = size.width * 0.95f
+                        )
                     )
-                )
-            )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(LavenderAccent.copy(alpha = 0.09f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, size.height * 0.14f),
+                            radius = size.width * 0.7f
+                        )
+                    )
+                }
+            }
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter
@@ -325,11 +453,9 @@ fun NowPlayingScreen(
                     alpha = 1f - fadeProgress
                 }
                 .padding(horizontal = 24.dp)
-                .padding(top = 6.dp, bottom = 12.dp),
+                .padding(top = 10.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Attach vertical swipe-to-dismiss ONLY to the top handle, header, and artwork area
-            // so horizontal drags on NowPlayingSeekBar never conflict with vertical gesture capture.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -360,19 +486,7 @@ fun NowPlayingScreen(
                         }
                     )
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 36.dp, height = 4.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
-                    )
-                }
+                // Top Row: Collapse chevron | Mode Toggle Pill | Favorite & More Menu
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -384,185 +498,195 @@ fun NowPlayingScreen(
                             .minimumInteractiveComponentSize()
                             .testTag("player_collapse_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = "Свернуть плеер",
-                            modifier = Modifier.size(30.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = pillContainer,
+                            border = BorderStroke(1.dp, pillBorder),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Свернуть плеер",
+                                    tint = inkPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = pillContainer,
+                        border = BorderStroke(1.dp, pillBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { viewModel.setVinylModeEnabled(!vinylMode) }
+                            .testTag("player_mode_toggle_pill")
+                    ) {
+                        Text(
+                            text = if (vinylMode) "Тёмный неон" else "Кремовый винил",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = inkPrimary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
                         )
                     }
 
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        val headerTitle = if (uiState.settings.autoplayEnabled) {
-                            "СЕЙЧАС ИГРАЕТ • УМНОЕ РАДИО"
-                        } else {
-                            "СЕЙЧАС ИГРАЕТ"
-                        }
-                        Text(
-                            text = headerTitle,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.7.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        val timerRemainingMs = playback.sleepTimerRemainingMs
-                        val speedActive = abs(playback.playbackSpeed - 1.0f) >= 0.05f
-                        val pillText = when {
-                            timerRemainingMs != null -> {
-                                val mins = ((timerRemainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
-                                "$mins мин ▾"
-                            }
-                            speedActive -> {
-                                String.format(Locale.US, "%.2fx ▾", playback.playbackSpeed).replace(".00", "")
-                            }
-                            else -> "Таймер ▾"
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val sourceLabel = when (playback.audioSource) {
-                                PlaybackAudioSource.OFFLINE -> "Офлайн"
-                                PlaybackAudioSource.CACHE -> "Кэш"
-                                PlaybackAudioSource.STREAM -> "Поток"
-                                PlaybackAudioSource.NONE -> null
-                            }
-                            if (sourceLabel != null) {
+                        if (track != null) {
+                            val isFav = track.id in uiState.favoriteIds
+                            IconButton(
+                                onClick = { viewModel.toggleFavorite(track) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("player_favorite_button")
+                            ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (playback.audioSource == PlaybackAudioSource.OFFLINE) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-                                    },
-                                    border = BorderStroke(
-                                        width = 1.dp,
-                                        color = if (playback.audioSource == PlaybackAudioSource.OFFLINE) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                        } else {
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                                        }
-                                    ),
-                                    modifier = Modifier.testTag("player_audio_source_badge")
+                                    color = pillContainer,
+                                    border = BorderStroke(1.dp, pillBorder),
+                                    modifier = Modifier.size(40.dp)
                                 ) {
-                                    Text(
-                                        text = sourceLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (playback.audioSource == PlaybackAudioSource.OFFLINE) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = if (isFav) "Убрать из избранного" else "В избранное",
+                                            tint = if (isFav) activeAccent else inkPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { showMoreMenu = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("player_more_button")
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = pillContainer,
+                                    border = BorderStroke(1.dp, pillBorder),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Дополнительные действия",
+                                            tint = inkPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Очередь (${playback.queue.size})") },
+                                    leadingIcon = { Icon(SonoraIcons.QueueMusic, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showQueueSheet = true
+                                    }
+                                )
+                                if (track != null) {
+                                    val isDownloaded = track.id in uiState.downloadedIds
+                                    val isDownloading = track.id in uiState.downloadingIds
+                                    val downloadPercent = uiState.downloadProgress[track.id]?.percent
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                when {
+                                                    isDownloading && downloadPercent != null && downloadPercent > 0 ->
+                                                        "Отменить загрузку ($downloadPercent%)"
+                                                    isDownloading -> "Отменить загрузку"
+                                                    isDownloaded -> "Удалить офлайн-копию"
+                                                    else -> "Скачать для офлайн"
+                                                }
+                                            )
                                         },
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (isDownloaded) SonoraIcons.DownloadDone else SonoraIcons.DownloadForOffline,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            viewModel.toggleDownload(track, ::showNotice)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Радио по треку") },
+                                        leadingIcon = { Icon(SonoraIcons.Radio, contentDescription = null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            viewModel.startRadioFromCurrentTrack(::showNotice)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Добавить в плейлист") },
+                                        leadingIcon = { Icon(SonoraIcons.PlaylistAdd, contentDescription = null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showAddToPlaylistDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Поделиться") },
+                                        leadingIcon = { Icon(SonoraIcons.Share, contentDescription = null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            val shareUrl = "https://music.youtube.com/watch?v=${Uri.encode(track.id)}"
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, "${track.title} — ${track.artist}\n$shareUrl")
+                                            }
+                                            runCatching {
+                                                context.startActivity(Intent.createChooser(sendIntent, "Поделиться треком"))
+                                            }
+                                        }
                                     )
                                 }
-                            }
-
-                            Surface(
-                                shape = CircleShape,
-                                color = if (timerRemainingMs != null) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-                                },
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (timerRemainingMs != null) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                val speedLabel = String.format(Locale.US, "%.2fx", playback.playbackSpeed).replace(".00", "")
+                                DropdownMenuItem(
+                                    text = { Text("Скорость ($speedLabel)") },
+                                    leadingIcon = { Icon(SonoraIcons.Speed, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showSpeedDialog = true
                                     }
-                                ),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { showSleepTimerDialog = true }
-                                    .testTag("player_sleep_timer_button")
-                            ) {
-                                Text(
-                                    text = pillText,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (timerRemainingMs != null || speedActive) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val timerRemainingMs = playback.sleepTimerRemainingMs
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (timerRemainingMs != null) {
+                                                val mins = ((timerRemainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                                                "Таймер сна ($mins мин)"
+                                            } else {
+                                                "Таймер сна"
+                                            }
+                                        )
                                     },
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Box {
-                        IconButton(
-                            onClick = { showMoreMenu = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("player_more_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Дополнительные действия"
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false },
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Очередь (${playback.queue.size})") },
-                                leadingIcon = { Icon(SonoraIcons.QueueMusic, contentDescription = null) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showQueueSheet = true
-                                }
-                            )
-                            if (track != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Радио по треку") },
-                                    leadingIcon = { Icon(SonoraIcons.Radio, contentDescription = null) },
+                                    leadingIcon = { Icon(SonoraIcons.Bedtime, contentDescription = null) },
                                     onClick = {
                                         showMoreMenu = false
-                                        viewModel.startRadioFromCurrentTrack(::showNotice)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Добавить в плейлист") },
-                                    leadingIcon = { Icon(SonoraIcons.PlaylistAdd, contentDescription = null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showAddToPlaylistDialog = true
+                                        showSleepTimerDialog = true
                                     }
                                 )
                             }
-                            val speedLabel = String.format(Locale.US, "%.2fx", playback.playbackSpeed).replace(".00", "")
-                            DropdownMenuItem(
-                                text = { Text("Скорость ($speedLabel)") },
-                                leadingIcon = { Icon(SonoraIcons.Speed, contentDescription = null) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showSpeedDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Таймер сна") },
-                                leadingIcon = { Icon(SonoraIcons.Bedtime, contentDescription = null) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showSleepTimerDialog = true
-                                }
-                            )
                         }
                     }
                 }
@@ -577,7 +701,7 @@ fun NowPlayingScreen(
                         Text(
                             text = "Выберите трек для прослушивания",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = inkSecondary
                         )
                     }
                 } else {
@@ -597,21 +721,14 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        val artSize = min(maxWidth, maxHeight).coerceAtMost(320.dp)
+                        val artSize = min(maxWidth, maxHeight).coerceAtMost(310.dp)
                         Box(
                             modifier = Modifier
                                 .size(artSize)
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(22.dp))
-                                .border(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                                    shape = RoundedCornerShape(22.dp)
-                                )
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .pointerInput(track.id, playback.durationMs) {
                                     detectTapGestures(
                                         onDoubleTap = { tapOffset ->
@@ -639,16 +756,43 @@ fun NowPlayingScreen(
                                         }
                                     )
                                 }
-                                .testTag("player_artwork_double_tap_area")
+                                .testTag("player_artwork_double_tap_area"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            AsyncImage(
-                                model = track.thumbnailUrl,
-                                contentDescription = "Обложка ${track.title}",
-                                placeholder = painterResource(R.drawable.img_default_cover),
-                                error = painterResource(R.drawable.img_default_cover),
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            AnimatedContent(
+                                targetState = vinylMode,
+                                transitionSpec = {
+                                    fadeIn(tween(300)) togetherWith fadeOut(tween(240))
+                                },
+                                label = "vinyl_or_neon_cover"
+                            ) { isVinyl ->
+                                if (isVinyl) {
+                                    SpinningVinylDisc(
+                                        artworkUrl = track.thumbnailUrl,
+                                        trackTitle = track.title,
+                                        isSpinning = playback.isPlaying && !playback.isBuffering && !playback.isLoadingStream,
+                                        discSize = artSize
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(artSize)
+                                            .shadow(elevation = 24.dp, shape = RoundedCornerShape(32.dp))
+                                            .clip(RoundedCornerShape(32.dp))
+                                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(32.dp))
+                                            .background(ObsidianSurfaceHigh)
+                                    ) {
+                                        AsyncImage(
+                                            model = track.thumbnailUrl,
+                                            contentDescription = "Обложка ${track.title}",
+                                            placeholder = painterResource(R.drawable.img_default_cover),
+                                            error = painterResource(R.drawable.img_default_cover),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
 
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = seekFeedbackSide != null,
@@ -669,11 +813,8 @@ fun NowPlayingScreen(
                                 }
                                 Surface(
                                     shape = CircleShape,
-                                    color = Color.Black.copy(alpha = 0.72f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                    )
+                                    color = Color.Black.copy(alpha = 0.78f),
+                                    border = BorderStroke(1.dp, AcidLime.copy(alpha = 0.7f))
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -684,7 +825,7 @@ fun NowPlayingScreen(
                                             Icon(
                                                 imageVector = SonoraIcons.FastRewind,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = AcidLime,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -700,7 +841,7 @@ fun NowPlayingScreen(
                                             Icon(
                                                 imageVector = SonoraIcons.FastForward,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = AcidLime,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -721,7 +862,7 @@ fun NowPlayingScreen(
                         SonoraCard(
                             containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                             borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -772,62 +913,84 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    Row(
+                    // Track title & artist + Hi-Fi quality / sleep timer badge
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                            color = inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = MaterialTheme.colorScheme.onBackground,
+                                text = "${track.artist} ›",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = inkSecondary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
                             )
-                            Text(
-                                text = track.artist,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
 
-                        val isFav = track.id in uiState.favoriteIds
-                        IconButton(
-                            onClick = { viewModel.toggleFavorite(track) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("player_favorite_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = if (isFav) "Убрать из избранного" else "В избранное",
-                                tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                            val timerRemainingMs = playback.sleepTimerRemainingMs
+                            val sourceBadgeText = when {
+                                timerRemainingMs != null -> {
+                                    val mins = ((timerRemainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                                    "$mins мин"
+                                }
+                                playback.audioSource == PlaybackAudioSource.OFFLINE -> "Офлайн · Hi-Fi"
+                                playback.audioSource == PlaybackAudioSource.CACHE -> "Кэш · Hi-Fi"
+                                abs(playback.playbackSpeed - 1.0f) >= 0.05f ->
+                                    String.format(Locale.US, "%.2fx", playback.playbackSpeed).replace(".00", "")
+                                else -> "24-bit Hi-Fi"
+                            }
 
-                        IconButton(
-                            onClick = { showAddToPlaylistDialog = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("player_add_playlist_button")
-                        ) {
-                            Icon(
-                                imageVector = SonoraIcons.PlaylistAdd,
-                                contentDescription = "Добавить в плейлист",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = pillContainer,
+                                border = BorderStroke(1.dp, pillBorder),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { showSleepTimerDialog = true }
+                                    .testTag("player_audio_source_badge")
+                            ) {
+                                Text(
+                                    text = sourceBadgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (timerRemainingMs != null) activeAccent else inkPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
                     NowPlayingSeekBar(
                         progressFlow = viewModel.playbackProgress,
                         fallbackDurationMs = playback.durationMs,
-                        onSeekTo = viewModel::seekTo
+                        onSeekTo = viewModel::seekTo,
+                        activeTrackColor = activeAccent,
+                        inactiveTrackColor = if (vinylMode) {
+                            WarmCreamInk.copy(alpha = 0.16f)
+                        } else {
+                            ObsidianSurfaceHighest
+                        },
+                        thumbFillColor = activeAccent,
+                        thumbBorderColor = animatedBg,
+                        timeColor = inkSecondary
                     )
 
                     Row(
@@ -844,44 +1007,49 @@ fun NowPlayingScreen(
                             Icon(
                                 imageVector = SonoraIcons.Shuffle,
                                 contentDescription = "Перемешать",
-                                tint = if (playback.shuffleEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                tint = if (playback.shuffleEnabled) activeAccent else inkPrimary.copy(alpha = 0.72f)
                             )
                         }
 
                         IconButton(
                             onClick = viewModel::skipPrevious,
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(54.dp)
                                 .testTag("player_prev_button")
                         ) {
-                            Icon(
-                                imageVector = SonoraIcons.SkipPrevious,
-                                contentDescription = "Предыдущий трек",
-                                tint = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.size(34.dp)
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = pillContainer,
+                                border = BorderStroke(1.dp, pillBorder),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = SonoraIcons.SkipPrevious,
+                                        contentDescription = "Предыдущий трек",
+                                        tint = inkPrimary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
                         }
 
                         FilledIconButton(
                             onClick = viewModel::togglePlayPause,
                             shape = CircleShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                containerColor = playBtnBg,
+                                contentColor = playBtnFg
                             ),
                             modifier = Modifier
-                                .size(68.dp)
+                                .size(72.dp)
                                 .testTag("player_play_pause_button")
                         ) {
                             if (playback.isLoadingStream || playback.isBuffering) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(28.dp),
                                     strokeWidth = 3.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    color = playBtnFg
                                 )
                             } else {
                                 Icon(
@@ -891,7 +1059,7 @@ fun NowPlayingScreen(
                                         Icons.Rounded.PlayArrow
                                     },
                                     contentDescription = if (playback.isPlaying) "Пауза" else "Воспроизвести",
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                             }
                         }
@@ -899,15 +1067,24 @@ fun NowPlayingScreen(
                         IconButton(
                             onClick = viewModel::skipNext,
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(54.dp)
                                 .testTag("player_next_button")
                         ) {
-                            Icon(
-                                imageVector = SonoraIcons.SkipNext,
-                                contentDescription = "Следующий трек",
-                                tint = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.size(34.dp)
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = pillContainer,
+                                border = BorderStroke(1.dp, pillBorder),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = SonoraIcons.SkipNext,
+                                        contentDescription = "Следующий трек",
+                                        tint = inkPrimary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
                         }
 
                         IconButton(
@@ -924,126 +1101,73 @@ fun NowPlayingScreen(
                                 imageVector = repeatIcon,
                                 contentDescription = "Режим повтора",
                                 tint = if (playback.repeatMode != RepeatMode.OFF) {
-                                    MaterialTheme.colorScheme.primary
+                                    activeAccent
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    inkPrimary.copy(alpha = 0.72f)
                                 }
                             )
                         }
                     }
 
+                    // Bottom bar: [Equalizer] [Current Lyric Snippet Pill] [Queue]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { showLyricsSheet = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("player_lyrics_button")
-                        ) {
-                            Icon(
-                                imageVector = SonoraIcons.Lyrics,
-                                contentDescription = "Текст песни",
-                                tint = if (uiState.lyricsState is LyricsUiState.Success) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-
-                        val isDownloaded = track.id in uiState.downloadedIds
-                        val isDownloading = track.id in uiState.downloadingIds
-                        val downloadFraction = uiState.downloadProgress[track.id]?.fraction
-                        IconButton(
-                            onClick = { viewModel.toggleDownload(track, ::showNotice) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("player_download_button")
-                        ) {
-                            if (isDownloading) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (downloadFraction != null && downloadFraction > 0f) {
-                                        CircularProgressIndicator(
-                                            progress = { downloadFraction },
-                                            modifier = Modifier.size(22.dp),
-                                            strokeWidth = 2.2.dp
-                                        )
-                                    } else {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(22.dp),
-                                            strokeWidth = 2.2.dp
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Отменить загрузку",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            } else {
-                                Icon(
-                                    imageVector = if (isDownloaded) {
-                                        SonoraIcons.DownloadDone
-                                    } else {
-                                        SonoraIcons.DownloadForOffline
-                                    },
-                                    contentDescription = if (isDownloaded) {
-                                        "Удалить офлайн-копию"
-                                    } else {
-                                        "Скачать трек"
-                                    },
-                                    tint = if (isDownloaded) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-
                         IconButton(
                             onClick = { showEqualizerSheet = true },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("player_equalizer_button")
                         ) {
-                            Icon(
-                                imageVector = SonoraIcons.Equalizer,
-                                contentDescription = "Эквалайзер",
-                                tint = if (uiState.equalizerState.isEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            Surface(
+                                shape = CircleShape,
+                                color = pillContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (uiState.equalizerState.isEnabled) activeAccent.copy(alpha = 0.65f) else pillBorder
+                                ),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = SonoraIcons.Equalizer,
+                                        contentDescription = "Эквалайзер",
+                                        tint = if (uiState.equalizerState.isEnabled) activeAccent else inkPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                            )
+                            }
                         }
 
-                        IconButton(
-                            onClick = {
-                                val shareUrl = "https://music.youtube.com/watch?v=${Uri.encode(track.id)}"
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "${track.title} — ${track.artist}\n$shareUrl")
-                                }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(sendIntent, "Поделиться треком"))
-                                }
-                            },
+                        Surface(
+                            shape = CircleShape,
+                            color = pillContainer,
+                            border = BorderStroke(1.dp, pillBorder),
                             modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
                                 .minimumInteractiveComponentSize()
-                                .testTag("player_share_button")
+                                .clip(CircleShape)
+                                .clickable { showLyricsSheet = true }
+                                .testTag("player_lyrics_button")
                         ) {
-                            Icon(
-                                imageVector = SonoraIcons.Share,
-                                contentDescription = "Поделиться треком",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = currentLyricSnippet,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
 
                         IconButton(
@@ -1052,11 +1176,21 @@ fun NowPlayingScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("player_queue_button")
                         ) {
-                            Icon(
-                                imageVector = SonoraIcons.QueueMusic,
-                                contentDescription = "Открыть очередь",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = pillContainer,
+                                border = BorderStroke(1.dp, pillBorder),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = SonoraIcons.QueueMusic,
+                                        contentDescription = "Открыть очередь",
+                                        tint = inkPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1068,6 +1202,110 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 56.dp, start = 16.dp, end = 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun SpinningVinylDisc(
+    artworkUrl: String?,
+    trackTitle: String,
+    isSpinning: Boolean,
+    discSize: Dp
+) {
+    var rotationAngle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isSpinning) {
+        if (!isSpinning) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val deltaSec = (frameNanos - lastFrameNanos) / 1_000_000_000f
+                    rotationAngle = (rotationAngle + deltaSec * 28f) % 360f
+                }
+                lastFrameNanos = frameNanos
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(discSize)
+            .shadow(elevation = 24.dp, shape = CircleShape, spotColor = Color(0x66000000)),
+        contentAlignment = Alignment.Center
+    ) {
+        // Vinyl disc body + concentric grooves
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val radius = size.minDimension / 2f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF1F2024), Color(0xFF0E0F11), Color(0xFF191A1E)),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius
+            )
+
+            // Fine concentric vinyl grooves
+            val grooveStart = radius * 0.43f
+            val grooveEnd = radius * 0.96f
+            val step = (grooveEnd - grooveStart) / 14f
+            for (i in 1..13) {
+                val r = grooveStart + step * i
+                drawCircle(
+                    color = Color.White.copy(alpha = if (i % 3 == 0) 0.09f else 0.04f),
+                    radius = r,
+                    style = Stroke(width = 1.1f)
+                )
+            }
+
+            // Subtle stationary vinyl light sheen arcs
+            drawArc(
+                color = Color.White.copy(alpha = 0.09f),
+                startAngle = -55f,
+                sweepAngle = 55f,
+                useCenter = false,
+                style = Stroke(width = radius * 0.22f, cap = StrokeCap.Round),
+                topLeft = Offset(center.x - radius * 0.68f, center.y - radius * 0.68f),
+                size = androidx.compose.ui.geometry.Size(radius * 1.36f, radius * 1.36f)
+            )
+            drawArc(
+                color = Color.White.copy(alpha = 0.07f),
+                startAngle = 125f,
+                sweepAngle = 45f,
+                useCenter = false,
+                style = Stroke(width = radius * 0.18f, cap = StrokeCap.Round),
+                topLeft = Offset(center.x - radius * 0.68f, center.y - radius * 0.68f),
+                size = androidx.compose.ui.geometry.Size(radius * 1.36f, radius * 1.36f)
+            )
+        }
+
+        // Rotating center album label
+        Box(
+            modifier = Modifier
+                .size(discSize * 0.39f)
+                .graphicsLayer { rotationZ = rotationAngle }
+                .clip(CircleShape)
+                .border(2.dp, Color(0xFF2B2C30), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = artworkUrl,
+                contentDescription = "Виниловая обложка $trackTitle",
+                placeholder = painterResource(R.drawable.img_default_cover),
+                error = painterResource(R.drawable.img_default_cover),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Center spindle hole
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(WarmCream)
+                .border(2.5.dp, Color(0xFF141517), CircleShape)
         )
     }
 }

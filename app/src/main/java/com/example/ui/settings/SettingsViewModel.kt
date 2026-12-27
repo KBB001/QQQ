@@ -136,6 +136,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setDynamicColorEnabled(enabled) }
     }
 
+    fun setVinylModeEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setVinylModeEnabled(enabled) }
+    }
+
     fun setSkipSilenceEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setSkipSilenceEnabled(enabled) }
     }

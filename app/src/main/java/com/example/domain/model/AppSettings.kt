@@ -29,6 +29,7 @@ data class AppSettings(
     val audioQuality: AudioQuality = AudioQuality.HIGH,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val dynamicColorEnabled: Boolean = false,
+    val vinylModeEnabled: Boolean = true,
     val skipSilenceEnabled: Boolean = false,
     val autoplayEnabled: Boolean = true,
     val gaplessPlaybackEnabled: Boolean = true,

@@ -331,7 +331,6 @@ fun LibraryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
     ) {
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -343,7 +342,7 @@ fun LibraryScreen(
         ) {
             Text(
                 text = "Медиатека",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -390,14 +389,13 @@ fun LibraryScreen(
                 Button(
                     onClick = { showCreatePlaylistDialog = true },
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .height(36.dp)
                         .testTag("create_playlist_button")
                 ) {
                     Icon(
@@ -430,7 +428,7 @@ fun LibraryScreen(
                     )
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
                 trailingIcon = {
                     if (filterQuery.isNotEmpty()) {
                         IconButton(onClick = { filterQuery = "" }) {
@@ -441,8 +439,8 @@ fun LibraryScreen(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -673,7 +671,7 @@ private fun PlaylistsTabContent(
                             subtitle = "Любимые композиции",
                             countText = "$favoritesCount треков",
                             icon = Icons.Rounded.Favorite,
-                            gradientColors = listOf(Color(0xFF281938), Color(0xFF0E2B2A)),
+                            gradientColors = listOf(Color(0xFF2C223D), Color(0xFF191A1F)),
                             onClickAction = { onSelectTab(1) }
                         )
                     )
@@ -687,7 +685,7 @@ private fun PlaylistsTabContent(
                             subtitle = "Сохранено в памяти",
                             countText = "$downloadsCount треков",
                             icon = SonoraIcons.DownloadDone,
-                            gradientColors = listOf(Color(0xFF0F2D22), Color(0xFF14181D)),
+                            gradientColors = listOf(Color(0xFF293212), Color(0xFF16171A)),
                             onClickAction = { onSelectTab(2) }
                         )
                     )
@@ -701,7 +699,7 @@ private fun PlaylistsTabContent(
                             subtitle = "Недавние прослушивания",
                             countText = "$historyCount треков",
                             icon = SonoraIcons.History,
-                            gradientColors = listOf(Color(0xFF2D2214), Color(0xFF14181D)),
+                            gradientColors = listOf(Color(0xFF332619), Color(0xFF16171A)),
                             onClickAction = { onSelectTab(3) }
                         )
                     )
@@ -715,7 +713,7 @@ private fun PlaylistsTabContent(
                             subtitle = "Импорт из аккаунта",
                             countText = "$youtubeTotalTracks треков",
                             icon = SonoraIcons.CloudDownload,
-                            gradientColors = listOf(Color(0xFF0E2B38), Color(0xFF14181D)),
+                            gradientColors = listOf(Color(0xFF212B38), Color(0xFF16171A)),
                             onClickAction = onOpenYouTubeCollection
                         )
                     )
@@ -741,7 +739,7 @@ private fun PlaylistsTabContent(
                 start = 16.dp,
                 end = 16.dp,
                 top = 8.dp,
-                bottom = bottomContentPadding.calculateBottomPadding() + 18.dp
+                bottom = bottomContentPadding.calculateBottomPadding() + 24.dp
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -786,12 +784,12 @@ private fun SmartCollectionGridCard(
 ) {
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .testTag(entry.key),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
     ) {
         Column {
             Box(
@@ -803,15 +801,15 @@ private fun SmartCollectionGridCard(
                 Icon(
                     imageVector = entry.icon,
                     contentDescription = null,
-                    tint = Color(0xFF00E676),
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .size(34.dp)
                         .align(Alignment.Center)
                 )
                 SonoraPillBadge(
                     text = entry.badge,
-                    containerColor = Color(0xB8090B0E),
-                    contentColor = Color(0xFF00E676),
+                    containerColor = Color(0xCC0D0E10),
+                    contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
@@ -856,12 +854,12 @@ private fun PlaylistGridCard(
     val isYouTube = !playlist.youtubePlaylistId.isNullOrBlank()
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .testTag("playlist_card_${playlist.id}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
     ) {
         Column {
             Box(

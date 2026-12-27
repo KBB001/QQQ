@@ -91,13 +91,18 @@ import com.example.ui.components.SonoraPillBadge
 import com.example.ui.components.TrackRowItem
 import java.util.Locale
 
+import androidx.compose.ui.unit.sp
+import com.example.ui.components.SonoraEditorialHeader
+import com.example.ui.theme.AcidLime
+import com.example.ui.theme.AmberWarm
+import com.example.ui.theme.LavenderAccent
+
 private data class GenreDiscoveryCard(
     val query: String,
     val title: String,
     val subtitle: String,
     val badge: String,
-    val badgeContainerColor: Color,
-    val badgeContentColor: Color,
+    val badgeTint: Color,
     val gradientStart: Color,
     val gradientEnd: Color
 )
@@ -106,62 +111,56 @@ private val QUICK_GENRE_DISCOVERY_CARDS = listOf(
     GenreDiscoveryCard(
         query = "Lo-Fi радио",
         title = "Lo-Fi радио",
-        subtitle = "Бесконечный поток кассетного уюта",
+        subtitle = "Виниловый Lo-Fi и уют",
         badge = "ХИТ",
-        badgeContainerColor = Color(0xB8090B0E),
-        badgeContentColor = Color(0xFFF5F7FA),
-        gradientStart = Color(0xFF422212),
-        gradientEnd = Color(0xFF14181D)
+        badgeTint = AcidLime,
+        gradientStart = Color(0xFF3E491B),
+        gradientEnd = Color(0xFF171915)
     ),
     GenreDiscoveryCard(
         query = "Акустический инди",
-        title = "Акустический инди",
-        subtitle = "Живые гитары и камерный вокал",
+        title = "Акустика",
+        subtitle = "Живые гитары и вокал",
         badge = "НОВИНКА",
-        badgeContainerColor = Color(0xB8090B0E),
-        badgeContentColor = Color(0xFF00E676),
-        gradientStart = Color(0xFF0E3438),
-        gradientEnd = Color(0xFF14181D)
-    ),
-    GenreDiscoveryCard(
-        query = "Джаз пиано",
-        title = "Джаз пиано",
-        subtitle = "Ночной джаз-клуб в центре города",
-        badge = "VIBE",
-        badgeContainerColor = Color(0xB8090B0E),
-        badgeContentColor = Color(0xFFF5F7FA),
-        gradientStart = Color(0xFF2D193E),
-        gradientEnd = Color(0xFF14181D)
+        badgeTint = LavenderAccent,
+        gradientStart = Color(0xFF312842),
+        gradientEnd = Color(0xFF18171F)
     ),
     GenreDiscoveryCard(
         query = "Synthwave",
         title = "Synthwave",
         subtitle = "Ночной неон и глубокий бас",
         badge = "LIVE",
-        badgeContainerColor = Color(0xFFE11D48),
-        badgeContentColor = Color(0xFFFFFFFF),
-        gradientStart = Color(0xFF103A2C),
-        gradientEnd = Color(0xFF14181D)
+        badgeTint = Color(0xFFE0B8FF),
+        gradientStart = Color(0xFF281943),
+        gradientEnd = Color(0xFF161321)
+    ),
+    GenreDiscoveryCard(
+        query = "Закатный инди",
+        title = "Закатный инди",
+        subtitle = "Тёплый винил на закате",
+        badge = "VIBE",
+        badgeTint = Color(0xFFE8D8C3),
+        gradientStart = Color(0xFF4F3822),
+        gradientEnd = Color(0xFF1C1714)
+    ),
+    GenreDiscoveryCard(
+        query = "Джаз пиано",
+        title = "Джаз пиано",
+        subtitle = "Ночной джаз-клуб",
+        badge = "JAZZ",
+        badgeTint = AcidLime,
+        gradientStart = Color(0xFF25342A),
+        gradientEnd = Color(0xFF151917)
     ),
     GenreDiscoveryCard(
         query = "Hans Zimmer soundtrack",
-        title = "Hans Zimmer",
-        subtitle = "Эпические саундтреки и оркестр",
+        title = "Киномузыка",
+        subtitle = "Эпический оркестр",
         badge = "КИНО",
-        badgeContainerColor = Color(0xB8090B0E),
-        badgeContentColor = Color(0xFFF5F7FA),
-        gradientStart = Color(0xFF3A2A10),
-        gradientEnd = Color(0xFF14181D)
-    ),
-    GenreDiscoveryCard(
-        query = "Daft Punk",
-        title = "Daft Punk",
-        subtitle = "Электронная классика и грув",
-        badge = "ЭЛЕКТРО",
-        badgeContainerColor = Color(0xB8090B0E),
-        badgeContentColor = Color(0xFF00E676),
-        gradientStart = Color(0xFF142A42),
-        gradientEnd = Color(0xFF14181D)
+        badgeTint = AmberWarm,
+        gradientStart = Color(0xFF3A2C16),
+        gradientEnd = Color(0xFF191612)
     )
 )
 
@@ -214,16 +213,14 @@ fun SearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .imePadding()
             .padding(horizontal = 16.dp)
     ) {
         Spacer(modifier = Modifier.height(12.dp))
 
-        Text(
-            text = "Поиск",
-            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onBackground
+        SonoraEditorialHeader(
+            title = "Поиск",
+            eyebrow = "ВИНИЛОВЫЙ КАТАЛОГ"
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -282,12 +279,12 @@ fun SearchScreen(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = CircleShape,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(
@@ -561,32 +558,35 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(132.dp)
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(20.dp))
                                             .clickable {
                                                 keyboardController?.hide()
                                                 viewModel.submitSearch(card.query)
                                             },
-                                        shape = RoundedCornerShape(18.dp),
+                                        shape = RoundedCornerShape(20.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         border = BorderStroke(
                                             1.dp,
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                            Color(0x26FFFFFF)
                                         )
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .background(
-                                                    Brush.verticalGradient(
+                                                    Brush.linearGradient(
                                                         colors = listOf(card.gradientStart, card.gradientEnd)
                                                     )
                                                 )
-                                                .padding(12.dp)
+                                                .padding(14.dp)
                                         ) {
-                                            SonoraPillBadge(
+                                            Text(
                                                 text = card.badge,
-                                                containerColor = card.badgeContainerColor,
-                                                contentColor = card.badgeContentColor,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    letterSpacing = 1.6.sp
+                                                ),
+                                                color = card.badgeTint,
                                                 modifier = Modifier.align(Alignment.TopStart)
                                             )
                                             Column(
@@ -595,17 +595,17 @@ fun SearchScreen(
                                             ) {
                                                 Text(
                                                     text = card.title,
-                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                    style = MaterialTheme.typography.titleMedium.copy(
                                                         fontWeight = FontWeight.Bold
                                                     ),
-                                                    color = Color(0xFFF5F7FA),
+                                                    color = Color(0xFFF4F4F6),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
                                                     text = card.subtitle,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = Color(0xFFD1D7E0),
+                                                    color = Color(0xFFD0D0D6),
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )

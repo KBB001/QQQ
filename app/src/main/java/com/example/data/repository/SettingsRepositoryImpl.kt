@@ -51,6 +51,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 audioQuality = quality,
                 themeMode = theme,
                 dynamicColorEnabled = prefs[KEY_DYNAMIC_COLOR] ?: false,
+                vinylModeEnabled = prefs[KEY_VINYL_MODE] ?: true,
                 skipSilenceEnabled = prefs[KEY_SKIP_SILENCE] ?: false,
                 autoplayEnabled = prefs[KEY_AUTOPLAY] ?: true,
                 gaplessPlaybackEnabled = prefs[KEY_GAPLESS_PLAYBACK] ?: true,
@@ -76,6 +77,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setDynamicColorEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[KEY_DYNAMIC_COLOR] = enabled }
+    }
+
+    override suspend fun setVinylModeEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_VINYL_MODE] = enabled }
     }
 
     override suspend fun setSkipSilenceEnabled(enabled: Boolean) {
@@ -128,6 +133,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val KEY_AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val KEY_VINYL_MODE = booleanPreferencesKey("vinyl_mode_enabled")
         val KEY_SKIP_SILENCE = booleanPreferencesKey("skip_silence")
         val KEY_AUTOPLAY = booleanPreferencesKey("autoplay")
         val KEY_GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")

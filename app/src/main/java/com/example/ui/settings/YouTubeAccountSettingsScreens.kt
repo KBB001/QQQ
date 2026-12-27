@@ -154,7 +154,6 @@ fun YouTubeAccountScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -541,8 +540,8 @@ fun YouTubeAccountScreen(
                                                 }
                                             } else null,
                                             colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                                                selectedLabelColor = MaterialTheme.colorScheme.background,
+                                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                 labelColor = MaterialTheme.colorScheme.onSurface
                                             ),
@@ -692,7 +691,6 @@ fun YouTubeSignOutConfirmScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {

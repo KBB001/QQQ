@@ -478,12 +478,12 @@ fun LibraryAccountSyncBanner(
     val isSyncing = uiState.syncState is AccountSyncState.Syncing
 
     SonoraCard(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -497,7 +497,7 @@ fun LibraryAccountSyncBanner(
                         error = painterResource(R.drawable.img_default_cover),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(42.dp)
                             .clip(CircleShape)
                             .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
                     )
@@ -528,7 +528,11 @@ fun LibraryAccountSyncBanner(
                         onClick = onSyncNow,
                         enabled = !isSyncing,
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("library_sync_youtube_button")
                     ) {
@@ -541,10 +545,10 @@ fun LibraryAccountSyncBanner(
                             Icon(
                                 imageVector = SonoraIcons.Sync,
                                 contentDescription = "Синхронизировать",
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Синхр.")
+                            Text("Синхр.", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 } else {

@@ -190,16 +190,15 @@ fun HomeScreen(
         },
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .testTag("home_pull_refresh")
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = 12.dp,
-                bottom = bottomContentPadding.calculateBottomPadding() + 18.dp
+                bottom = bottomContentPadding.calculateBottomPadding() + 24.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             item(key = "home_top_header") {
                 HomeTopHeader(
@@ -675,15 +674,18 @@ private fun HomeTopHeader(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = greeting,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "ВИНИЛОВЫЙ ЭФИР · ${greeting.uppercase()}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = androidx.compose.ui.unit.TextUnit(1.4f, androidx.compose.ui.unit.TextUnitType.Sp)
+                ),
+                color = MaterialTheme.colorScheme.secondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = account?.name?.takeIf { it.isNotBlank() } ?: "Sonora",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                text = "Sonora",
+                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -702,8 +704,8 @@ private fun HomeTopHeader(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -725,8 +727,8 @@ private fun HomeTopHeader(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -750,10 +752,10 @@ private fun HomeTopHeader(
             ) {
                 Surface(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .border(
                             width = 1.5.dp,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             shape = CircleShape
                         ),
                     shape = CircleShape,
@@ -772,7 +774,7 @@ private fun HomeTopHeader(
                                 imageVector = SonoraIcons.AccountCircle,
                                 contentDescription = "Настройки и аккаунт",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -796,14 +798,14 @@ private fun HeroBannerCard(
 ) {
     val coverTrack = currentTrack ?: dailyMixTracks.firstOrNull() ?: lastHistoryTrack
     val badgeText = when {
-        currentTrack != null && isPlaying -> "СЕЙЧАС В ЭФИРЕ"
-        currentTrack != null -> "НА ПАУЗЕ"
-        !isOnline && dailyMixTracks.isNotEmpty() -> "ОФЛАЙН-МИКС"
-        else -> "МИКС ДНЯ • ДЛЯ ВАС"
+        currentTrack != null && isPlaying -> "Сейчас играет"
+        currentTrack != null -> "На паузе"
+        !isOnline && dailyMixTracks.isNotEmpty() -> "Офлайн-микс"
+        else -> "Микс дня"
     }
     val titleText = currentTrack?.title ?: "Микс дня"
     val subtitleText = when {
-        currentTrack != null -> "${currentTrack.artist} • Нажмите, чтобы открыть плеер"
+        currentTrack != null -> "${currentTrack.artist} · Винил Hi-Fi"
         else -> dailyMixSubtitle
     }
     val primaryLabel = when {
@@ -815,8 +817,8 @@ private fun HeroBannerCard(
     val secondaryLabel: String
     when {
         currentTrack != null -> {
-            secondaryIcon = SonoraIcons.GraphicEq
-            secondaryLabel = "В плеер"
+            secondaryIcon = SonoraIcons.VinylDisc
+            secondaryLabel = "Винил-плеер"
         }
         lastHistoryTrack != null -> {
             secondaryIcon = SonoraIcons.History
@@ -836,13 +838,13 @@ private fun HeroBannerCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(228.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .height(232.dp)
+            .clip(RoundedCornerShape(26.dp))
             .clickable(onClick = onCardClick)
             .testTag("hero_banner_card"),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.78f))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             val heroArtUrl = coverTrack?.thumbnailUrl?.takeIf { it.isNotBlank() }
@@ -870,9 +872,9 @@ private fun HeroBannerCard(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x66090B0E),
-                                Color(0x9E090B0E),
-                                Color(0xF2090B0E)
+                                Color(0x540D0E10),
+                                Color(0x960D0E10),
+                                Color(0xF50D0E10)
                             )
                         )
                     )
@@ -889,17 +891,36 @@ private fun HeroBannerCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SonoraPillBadge(
-                        text = badgeText,
-                        containerColor = Color(0xB8090B0E),
-                        contentColor = Color(0xFF00E676)
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xCC16171A),
+                        border = BorderStroke(1.dp, Color(0x24FFFFFF))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFF4F4F6),
+                                maxLines = 1
+                            )
+                        }
+                    }
 
                     if (currentTrack == null && dailyMixTracks.isNotEmpty()) {
                         SonoraPillBadge(
                             text = DurationFormatter.formatTrackCount(dailyMixTracks.size),
-                            containerColor = Color(0xB8090B0E),
-                            contentColor = Color(0xFFF5F7FA)
+                            containerColor = Color(0xCC16171A),
+                            contentColor = Color(0xFFF4F4F6)
                         )
                     }
                 }
@@ -908,15 +929,15 @@ private fun HeroBannerCard(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = titleText,
-                            style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = Color(0xFFF5F7FA),
+                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFFF4F4F6),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = subtitleText,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFD1D7E0),
+                            color = Color(0xFFD0D0D6),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -940,7 +961,7 @@ private fun HeroBannerCard(
                                     Icons.Rounded.PlayArrow
                                 },
                                 contentDescription = null,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(primaryLabel, fontWeight = FontWeight.Bold)
@@ -951,19 +972,21 @@ private fun HeroBannerCard(
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xD614181D),
-                                contentColor = Color(0xFFF5F7FA)
+                                containerColor = Color(0xCC1F2025),
+                                contentColor = Color(0xFFF4F4F6)
                             ),
-                            border = BorderStroke(1.dp, Color(0x66FFFFFF)),
+                            border = BorderStroke(1.dp, Color(0x38FFFFFF)),
                             modifier = Modifier.testTag("hero_secondary_button")
                         ) {
-                            Icon(
-                                imageVector = secondaryIcon,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(secondaryLabel, maxLines = 1)
+                            if (currentTrack == null) {
+                                Icon(
+                                    imageVector = secondaryIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(secondaryLabel, maxLines = 1, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -985,13 +1008,24 @@ private fun QuickPicksSection(
     val rows = remember(tracks) { tracks.chunked(2) }
     Column(
         modifier = Modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Быстрый выбор",
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onBackground
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Быстрый выбор",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = "Выбери пластинку",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
         rows.forEach { pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1003,8 +1037,8 @@ private fun QuickPicksSection(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .height(58.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .height(62.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .combinedClickable(
                                 onClick = { onTrackClick(track) },
                                 onLongClick = {
@@ -1014,24 +1048,30 @@ private fun QuickPicksSection(
                             )
                             .testTag("quick_pick_${track.id}"),
                         color = if (isCurrent) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            MaterialTheme.colorScheme.primaryContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerLow
                         },
                         border = BorderStroke(
                             width = 1.dp,
                             color = if (isCurrent) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
                             } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
                             }
                         ),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .size(58.dp)
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1047,14 +1087,14 @@ private fun QuickPicksSection(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(Color(0x99090B0E)),
+                                            .background(Color(0x8C0D0E10)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = SonoraIcons.GraphicEq,
                                             contentDescription = "Сейчас играет",
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -1062,7 +1102,7 @@ private fun QuickPicksSection(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 10.dp),
+                                    .padding(start = 10.dp, end = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
@@ -1081,7 +1121,7 @@ private fun QuickPicksSection(
                                             imageVector = SonoraIcons.DownloadDone,
                                             contentDescription = "Скачано",
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(12.dp)
+                                            modifier = Modifier.size(11.dp)
                                         )
                                     }
                                     Text(
@@ -1130,12 +1170,12 @@ private fun HomePlaylistsSection(
                     Surface(
                         modifier = Modifier
                             .width(184.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(20.dp))
                             .clickable(onClick = onOpenFavorites)
                             .testTag("home_favorites_card"),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-                        shape = RoundedCornerShape(16.dp)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(20.dp)
                     ) {
                         Column {
                             Box(
@@ -1145,8 +1185,8 @@ private fun HomePlaylistsSection(
                                     .background(
                                         Brush.linearGradient(
                                             colors = listOf(
-                                                Color(0xFF281938),
-                                                Color(0xFF0E2B2A)
+                                                Color(0xFF2C223D),
+                                                Color(0xFF1F2810)
                                             )
                                         )
                                     )
@@ -1154,7 +1194,7 @@ private fun HomePlaylistsSection(
                             ) {
                                 SonoraPillBadge(
                                     text = "ИЗБРАННОЕ",
-                                    containerColor = Color(0xB8090B0E),
+                                    containerColor = Color(0xCC0D0E10),
                                     contentColor = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.align(Alignment.TopStart)
                                 )
@@ -1337,10 +1377,10 @@ private fun RecentTrackCard(
     onLongClick: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    Surface(
+    Column(
         modifier = Modifier
-            .width(172.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .width(126.dp)
+            .clip(RoundedCornerShape(20.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -1349,86 +1389,68 @@ private fun RecentTrackCard(
                 }
             )
             .testTag("recent_card_${track.id}"),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isPlaying) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
-            }
-        )
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(100.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            ) {
-                AsyncImage(
-                    model = track.thumbnailUrl,
-                    contentDescription = "${track.title} обложка",
-                    placeholder = painterResource(R.drawable.img_default_cover),
-                    error = painterResource(R.drawable.img_default_cover),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color(0xA6090B0E)
-                                )
-                            )
-                        )
-                )
-                SonoraPillBadge(
-                    text = if (isPlaying) "ИГРАЕТ" else if (isDownloaded) "ОФЛАЙН" else "ТРЕК",
-                    contentColor = if (isPlaying || isDownloaded) {
+        Box(
+            modifier = Modifier
+                .size(126.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .border(
+                    width = if (isPlaying) 1.5.dp else 1.dp,
+                    color = if (isPlaying) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        Color(0xFFF5F7FA)
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
                     },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
+                    shape = RoundedCornerShape(20.dp)
                 )
-                if (isPlaying) {
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        ) {
+            AsyncImage(
+                model = track.thumbnailUrl,
+                contentDescription = "${track.title} обложка",
+                placeholder = painterResource(R.drawable.img_default_cover),
+                error = painterResource(R.drawable.img_default_cover),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isPlaying || isDownloaded) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC0D0E10)),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
-                        imageVector = SonoraIcons.GraphicEq,
-                        contentDescription = "Сейчас играет",
+                        imageVector = if (isPlaying) SonoraIcons.GraphicEq else SonoraIcons.DownloadDone,
+                        contentDescription = if (isPlaying) "Сейчас играет" else "Офлайн",
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .size(22.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

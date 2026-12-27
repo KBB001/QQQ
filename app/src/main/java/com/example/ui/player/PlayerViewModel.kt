@@ -293,6 +293,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun setVinylModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setVinylModeEnabled(enabled)
+        }
+    }
+
     fun retryCurrentTrack() = playbackManager.retryCurrentTrack()
 
     fun clearError() = playbackManager.clearError()

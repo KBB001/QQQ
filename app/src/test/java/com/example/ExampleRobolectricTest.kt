@@ -1029,6 +1029,7 @@ class ExampleRobolectricTest {
       override suspend fun setAudioQuality(quality: com.example.domain.model.AudioQuality) = Unit
       override suspend fun setThemeMode(themeMode: com.example.domain.model.AppThemeMode) = Unit
       override suspend fun setDynamicColorEnabled(enabled: Boolean) = Unit
+      override suspend fun setVinylModeEnabled(enabled: Boolean) = Unit
       override suspend fun setSkipSilenceEnabled(enabled: Boolean) = Unit
       override suspend fun setAutoplayEnabled(enabled: Boolean) = Unit
       override suspend fun setGaplessPlaybackEnabled(enabled: Boolean) = Unit
@@ -1292,6 +1293,7 @@ class ExampleRobolectricTest {
       override suspend fun setAudioQuality(quality: com.example.domain.model.AudioQuality) = Unit
       override suspend fun setThemeMode(themeMode: com.example.domain.model.AppThemeMode) = Unit
       override suspend fun setDynamicColorEnabled(enabled: Boolean) = Unit
+      override suspend fun setVinylModeEnabled(enabled: Boolean) = Unit
       override suspend fun setSkipSilenceEnabled(enabled: Boolean) = Unit
       override suspend fun setAutoplayEnabled(enabled: Boolean) = Unit
       override suspend fun setGaplessPlaybackEnabled(enabled: Boolean) = Unit
@@ -1340,7 +1342,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `settingsRepository persists legalTermsAccepted and cookieConsentStatus`() = kotlinx.coroutines.runBlocking {
+  fun `settingsRepository persists legalTermsAccepted cookieConsentStatus and vinylModeEnabled`() = kotlinx.coroutines.runBlocking {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = com.example.data.repository.SettingsRepositoryImpl(context)
 
@@ -1349,14 +1351,17 @@ class ExampleRobolectricTest {
       status = com.example.domain.model.CookieConsentStatus.DECLINED,
       timestampMs = 1_766_700_005_000L
     )
+    org.junit.Assert.assertTrue(repo.settings.first().vinylModeEnabled)
+    repo.setVinylModeEnabled(false)
 
     val saved = repo.settings.first()
     org.junit.Assert.assertTrue(saved.legalTermsAccepted)
-    assertEquals(1_766_700_000_000L, saved.legalTermsAcceptedAtMs)
+    org.junit.Assert.assertEquals(1_766_700_000_000L, saved.legalTermsAcceptedAtMs)
     assertEquals(
       com.example.domain.model.CookieConsentStatus.DECLINED,
       saved.cookieConsentStatus
     )
     assertEquals(1_766_700_005_000L, saved.cookieConsentUpdatedAtMs)
+    org.junit.Assert.assertFalse(saved.vinylModeEnabled)
   }
 }

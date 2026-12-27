@@ -62,7 +62,7 @@ fun EqualizerScreen(
     if (showPresetSheet) {
         ModalBottomSheet(
             onDismissRequest = { showPresetSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
@@ -78,7 +78,7 @@ fun EqualizerScreen(
                 ) {
                     Text(
                         text = "Пресеты эквалайзера",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
                     )
                     TextButton(
                         onClick = {
@@ -87,7 +87,7 @@ fun EqualizerScreen(
                             onShowMessage("Параметры эквалайзера сброшены")
                         }
                     ) {
-                        Text("Сбросить")
+                        Text("Сбросить", color = MaterialTheme.colorScheme.primary)
                     }
                 }
                 FlowRow(
@@ -112,12 +112,11 @@ fun EqualizerScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         SonoraSubScreenTopBar(
-            title = "Эквалайзер",
+            title = "Эквалайзер и DSP",
             onBack = onBack,
             backTestTag = "equalizer_screen_back_button",
             actions = {
@@ -128,7 +127,7 @@ fun EqualizerScreen(
                     },
                     modifier = Modifier.testTag("equalizer_reset_button")
                 ) {
-                    Text("Сброс", color = MaterialTheme.colorScheme.primary)
+                    Text("Сброс", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
             }
         )

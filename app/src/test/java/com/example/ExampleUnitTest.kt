@@ -251,6 +251,7 @@ class ExampleUnitTest {
     fun appSettings_defaultsIncludeGaplessPlaybackEnabled() {
         val defaults = com.example.domain.model.AppSettings()
         assertTrue(defaults.gaplessPlaybackEnabled)
+        assertTrue(defaults.vinylModeEnabled)
     }
 
     @Test

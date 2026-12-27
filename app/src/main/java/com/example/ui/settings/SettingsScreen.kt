@@ -3,28 +3,40 @@ package com.example.ui.settings
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,14 +48,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.BuildConfig
+import com.example.R
 import com.example.core.common.DurationFormatter
 import com.example.domain.model.AccountSyncState
 import com.example.domain.model.AppThemeMode
@@ -54,6 +72,7 @@ import com.example.playback.EqualizerState
 import com.example.ui.account.YouTubeAccountViewModel
 import com.example.ui.components.SonoraCard
 import com.example.ui.components.SonoraFilterPill
+import com.example.ui.components.SonoraPillBadge
 import com.example.ui.legal.CookieConsentModalSheet
 import com.example.ui.legal.LegalDocumentSheet
 import com.example.ui.legal.LegalDocumentType
@@ -64,6 +83,7 @@ import com.example.ui.components.SonoraSectionTitle
 import com.example.ui.components.SonoraSettingsActionRow
 import com.example.ui.components.SonoraSettingsDivider
 import com.example.ui.components.SonoraSettingsSwitchRow
+import com.example.ui.theme.tabularNums
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -654,137 +674,360 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
             top = 12.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 20.dp
+            bottom = bottomContentPadding.calculateBottomPadding() + 24.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         item {
-            Text(
-                text = "Настройки",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Настройки",
+                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                    modifier = Modifier.clickable { onOpenAppUpdate() }
+                ) {
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelMedium.tabularNums(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
         }
 
-        // АККАУНТ
+        // АККАУНТ YOUTUBE
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SonoraSectionTitle(title = "АККАУНТ")
+            SonoraCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenYouTubeAccount() }
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                        .testTag("youtube_account_hub_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (activeAccount != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        if (activeAccount != null && activeAccount.avatarUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = activeAccount.avatarUrl,
+                                contentDescription = activeAccount.name,
+                                placeholder = painterResource(R.drawable.img_default_cover),
+                                error = painterResource(R.drawable.img_default_cover),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = SonoraIcons.AccountCircle,
+                                    contentDescription = "YouTube",
+                                    tint = if (activeAccount != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = activeAccount?.name?.ifBlank { activeAccount.email } ?: "YouTube Music",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            SonoraPillBadge(
+                                text = "YouTube",
+                                containerColor = if (activeAccount != null) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                contentColor = if (activeAccount != null) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        Text(
+                            text = when {
+                                isSyncing -> (accountUiState.syncState as? AccountSyncState.Syncing)?.stage ?: "Синхронизация..."
+                                activeAccount != null && accountUiState.autoSyncEnabled -> "Синхронизация активна"
+                                activeAccount != null -> activeAccount.email.ifBlank { "Аккаунт подключён" }
+                                else -> "Войдите для синхронизации плейлистов"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Switch(
+                        checked = accountUiState.autoSyncEnabled,
+                        onCheckedChange = accountViewModel::setAutoSyncEnabled,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier.testTag("toggle_youtube_autosync")
+                    )
+                }
+
+                SonoraSettingsDivider()
+
+                SonoraSettingsActionRow(
+                    title = "Импорт истории и треков",
+                    subtitle = when (val syncState = accountUiState.syncState) {
+                        is AccountSyncState.Syncing -> syncState.stage
+                        is AccountSyncState.Completed -> "+${syncState.summary.importedLiked} лайков, +${syncState.summary.importedPlaylists} плейлистов"
+                        is AccountSyncState.Error -> syncState.message
+                        else -> "Синхронизация с серверами YouTube Music"
+                    },
+                    valueText = when {
+                        isSyncing -> "Синхр..."
+                        lastSyncShort != null -> lastSyncShort
+                        activeAccount != null -> "Обновить"
+                        else -> "Открыть"
+                    },
+                    icon = SonoraIcons.CloudDownload,
+                    iconTint = when {
+                        isSyncing -> MaterialTheme.colorScheme.primary
+                        accountUiState.syncState is AccountSyncState.Error -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    onClick = {
+                        if (activeAccount != null) {
+                            if (!isSyncing) accountViewModel.syncAndMergeActiveAccount(onShowMessage)
+                        } else {
+                            onOpenYouTubeAccount()
+                        }
+                    },
+                    modifier = Modifier.testTag("youtube_sync_merge_button")
+                )
+
+                val currentSyncState = accountUiState.syncState
+                if (currentSyncState is AccountSyncState.Syncing) {
+                    LinearProgressIndicator(
+                        progress = { currentSyncState.progress.coerceIn(0.05f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                }
+            }
+        }
+
+        // ЗВУК И ВОСПРОИЗВЕДЕНИЕ
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SonoraSectionTitle(title = "ЗВУК И ВОСПРОИЗВЕДЕНИЕ")
                 SonoraCard(modifier = Modifier.fillMaxWidth()) {
                     SonoraSettingsActionRow(
-                        title = "YouTube Music",
-                        subtitle = if (activeAccount != null) {
-                            activeAccount.email.ifBlank { activeAccount.name }
-                        } else {
-                            "Войдите для синхронизации лайков и плейлистов"
-                        },
-                        valueText = if (activeAccount != null) {
-                            if (accountUiState.accounts.size > 1) {
-                                "${accountUiState.accounts.size} проф."
-                            } else {
-                                "Синхронизировано"
-                            }
-                        } else {
-                            "Войти"
-                        },
-                        icon = SonoraIcons.AccountCircle,
-                        iconTint = if (activeAccount != null) {
+                        title = "Эквалайзер и DSP",
+                        subtitle = "LVNOX Studio · 5 полос · $eqValueText",
+                        valueText = null,
+                        icon = SonoraIcons.Equalizer,
+                        iconTint = if (uiState.equalizerState.isEnabled) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        onClick = onOpenYouTubeAccount,
-                        modifier = Modifier.testTag("youtube_account_hub_row")
+                        onClick = onOpenEqualizer,
+                        modifier = Modifier.testTag("open_equalizer_button")
+                    )
+
+                    SonoraSettingsDivider()
+
+                    SonoraSettingsActionRow(
+                        title = "Качество кэша",
+                        subtitle = if (uiState.totalStorageBytes > 0L) {
+                            "$qualityShortLabel • $totalStorageLabel"
+                        } else {
+                            "$qualityShortLabel • Память и офлайн"
+                        },
+                        valueText = when (uiState.settings.audioQuality) {
+                            AudioQuality.HIGH -> "HQ"
+                            AudioQuality.BALANCED -> "128k"
+                            AudioQuality.DATA_SAVER -> "64k"
+                        },
+                        icon = SonoraIcons.HighQuality,
+                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = onOpenCacheQuality,
+                        modifier = Modifier.testTag("open_cache_quality_button")
+                    )
+
+                    SonoraSettingsDivider()
+
+                    val remainingMs = uiState.playbackState.sleepTimerRemainingMs
+                    val remainingMinutesCeil = remainingMs?.let { ((it + 59_999L) / 60_000L).toInt() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSleepTimerSheet = true }
+                            .padding(horizontal = 14.dp, vertical = 13.dp)
+                            .testTag("open_sleep_timer_button"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (remainingMs != null) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = SonoraIcons.Bedtime,
+                                    contentDescription = "Таймер сна",
+                                    tint = if (remainingMs != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Таймер сна",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (remainingMs != null) {
+                                        "Пауза через $timerLabel"
+                                    } else {
+                                        "Автоматическая пауза"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                    color = if (remainingMs != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            modifier = Modifier.padding(start = 50.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val quickTimers = listOf(0 to "Выкл", 15 to "15 мин", 30 to "30 мин", 60 to "60 мин")
+                            quickTimers.forEach { (mins, label) ->
+                                val active = when {
+                                    mins == 0 -> remainingMs == null
+                                    remainingMinutesCeil == null -> false
+                                    else -> mins == quickTimers.filter { it.first > 0 }
+                                        .minByOrNull { kotlin.math.abs(it.first - remainingMinutesCeil) }?.first &&
+                                        remainingMinutesCeil <= mins
+                                }
+                                SonoraFilterPill(
+                                    label = label,
+                                    selected = active,
+                                    onClick = {
+                                        if (mins == 0) {
+                                            viewModel.cancelSleepTimer()
+                                            onShowMessage("Таймер сна отменён")
+                                        } else {
+                                            viewModel.startSleepTimer(mins)
+                                            onShowMessage("Таймер сна установлен на $mins мин")
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    SonoraSettingsDivider()
+
+                    SonoraSettingsSwitchRow(
+                        title = "Плавный переход",
+                        subtitle = "Gapless без пауз",
+                        icon = SonoraIcons.GraphicEq,
+                        checked = uiState.settings.gaplessPlaybackEnabled,
+                        onCheckedChange = viewModel::setGaplessPlaybackEnabled,
+                        testTag = "toggle_gapless_playback"
                     )
 
                     SonoraSettingsDivider()
 
                     SonoraSettingsSwitchRow(
-                        title = "Автосинхронизация плейлистов",
-                        subtitle = "Обновлять избранное при запуске",
-                        icon = SonoraIcons.Sync,
-                        checked = accountUiState.autoSyncEnabled,
-                        onCheckedChange = accountViewModel::setAutoSyncEnabled,
-                        testTag = "toggle_youtube_autosync"
+                        title = "Умная очередь",
+                        subtitle = "Бесконечный автоподбор треков радио",
+                        icon = SonoraIcons.AutoMode,
+                        checked = uiState.settings.autoplayEnabled,
+                        onCheckedChange = viewModel::setAutoplayEnabled,
+                        testTag = "toggle_autoplay"
                     )
 
                     SonoraSettingsDivider()
 
-                    SonoraSettingsActionRow(
-                        title = "Импорт истории и треков",
-                        subtitle = when (val syncState = accountUiState.syncState) {
-                            is AccountSyncState.Syncing -> syncState.stage
-                            is AccountSyncState.Completed -> "+${syncState.summary.importedLiked} лайков, +${syncState.summary.importedPlaylists} плейлистов"
-                            is AccountSyncState.Error -> syncState.message
-                            else -> "Синхронизация с серверами Google"
-                        },
-                        valueText = when {
-                            isSyncing -> "Синхр..."
-                            lastSyncShort != null -> lastSyncShort
-                            activeAccount != null -> "Обновить"
-                            else -> "Открыть"
-                        },
-                        icon = SonoraIcons.CloudDownload,
-                        iconTint = when {
-                            isSyncing -> MaterialTheme.colorScheme.primary
-                            accountUiState.syncState is AccountSyncState.Error -> MaterialTheme.colorScheme.error
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        onClick = {
-                            if (activeAccount != null) {
-                                if (!isSyncing) accountViewModel.syncAndMergeActiveAccount(onShowMessage)
-                            } else {
-                                onOpenYouTubeAccount()
-                            }
-                        },
-                        modifier = Modifier.testTag("youtube_sync_merge_button")
+                    SonoraSettingsSwitchRow(
+                        title = "Пропуск тишины",
+                        subtitle = "Сокращать тихие паузы в треках и подкастах",
+                        icon = SonoraIcons.Speed,
+                        checked = uiState.settings.skipSilenceEnabled,
+                        onCheckedChange = viewModel::setSkipSilenceEnabled,
+                        testTag = "toggle_skip_silence"
                     )
 
-                    val currentSyncState = accountUiState.syncState
-                    if (currentSyncState is AccountSyncState.Syncing) {
-                        LinearProgressIndicator(
-                            progress = { currentSyncState.progress.coerceIn(0.05f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
-                    }
-                }
-            }
-        }
-
-        // СИНХРОНИЗАЦИЯ И АУДИО
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SonoraSectionTitle(title = "СИНХРОНИЗАЦИЯ И АУДИО")
-                SonoraCard(modifier = Modifier.fillMaxWidth()) {
-                    SonoraSettingsActionRow(
-                        title = "Качество кэша и память",
-                        subtitle = if (uiState.offlineTracksCount > 0) {
-                            "Поток, автозагрузка и ${DurationFormatter.formatTrackCount(uiState.offlineTracksCount)} офлайн"
-                        } else {
-                            "Битрейт, кэш и офлайн-загрузки"
-                        },
-                        valueText = if (uiState.totalStorageBytes > 0L) {
-                            "$qualityShortLabel • $totalStorageLabel"
-                        } else {
-                            qualityShortLabel
-                        },
-                        icon = SonoraIcons.HighQuality,
-                        iconTint = MaterialTheme.colorScheme.primary,
-                        onClick = onOpenCacheQuality,
-                        modifier = Modifier.testTag("open_cache_quality_button")
-                    )
                     SonoraSettingsDivider()
+
                     SonoraSettingsActionRow(
                         title = "Очередь загрузок",
                         subtitle = "Статус, повторы и история офлайн-скачиваний",
@@ -797,76 +1040,60 @@ fun SettingsScreen(
                         onClick = onOpenDownloadsQueue,
                         modifier = Modifier.testTag("open_downloads_queue_button")
                     )
-                    SonoraSettingsDivider()
-                    SonoraSettingsSwitchRow(
-                        title = "Умная очередь",
-                        subtitle = "Бесконечный автоподбор треков радио",
-                        icon = SonoraIcons.AutoMode,
-                        checked = uiState.settings.autoplayEnabled,
-                        onCheckedChange = viewModel::setAutoplayEnabled,
-                        testTag = "toggle_autoplay"
-                    )
-                    SonoraSettingsDivider()
-                    SonoraSettingsSwitchRow(
-                        title = "Плавный переход (Gapless)",
-                        subtitle = "Без пауз между треками и плавное затухание",
-                        icon = SonoraIcons.GraphicEq,
-                        checked = uiState.settings.gaplessPlaybackEnabled,
-                        onCheckedChange = viewModel::setGaplessPlaybackEnabled,
-                        testTag = "toggle_gapless_playback"
-                    )
-                    SonoraSettingsDivider()
-                    SonoraSettingsSwitchRow(
-                        title = "Пропуск тишины",
-                        subtitle = "Сокращать тихие паузы в треках и подкастах",
-                        icon = SonoraIcons.Speed,
-                        checked = uiState.settings.skipSilenceEnabled,
-                        onCheckedChange = viewModel::setSkipSilenceEnabled,
-                        testTag = "toggle_skip_silence"
-                    )
                 }
             }
         }
 
-        // ПРОФИЛЬ И ОБРАБОТКА
+        // ОФОРМЛЕНИЕ И ЗАЩИТА
         item {
             val isCheckingUpdate = uiState.updateState is AppUpdateUiState.Checking
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SonoraSectionTitle(title = "ПРОФИЛЬ И ВЕРСИЯ")
+            val availableTag = when (val upd = uiState.updateState) {
+                is AppUpdateUiState.Available -> upd.info.tagName
+                is AppUpdateUiState.ReadyToInstall -> upd.info.tagName
+                is AppUpdateUiState.Downloading -> upd.info.tagName
+                else -> null
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SonoraSectionTitle(title = "ОФОРМЛЕНИЕ И ЗАЩИТА")
                 SonoraCard(modifier = Modifier.fillMaxWidth()) {
+                    SonoraSettingsSwitchRow(
+                        title = "Виниловый режим",
+                        subtitle = "Кремовый винил и неон",
+                        icon = SonoraIcons.Palette,
+                        checked = uiState.settings.vinylModeEnabled,
+                        onCheckedChange = viewModel::setVinylModeEnabled,
+                        testTag = "toggle_vinyl_mode"
+                    )
+
+                    SonoraSettingsDivider()
+
                     SonoraSettingsActionRow(
-                        title = "5-полосный эквалайзер",
-                        subtitle = "Настройка частот, баса и Spatial Audio",
-                        valueText = eqValueText,
-                        icon = SonoraIcons.Equalizer,
-                        iconTint = if (uiState.equalizerState.isEnabled) {
-                            MaterialTheme.colorScheme.primary
+                        title = "Резервная копия",
+                        subtitle = if (uiState.settings.encryptBackupsEnabled) {
+                            "Защита AES-256 • $backupValueLabel"
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            "Сохранить или восстановить медиатеку ($backupValueLabel)"
                         },
-                        onClick = onOpenEqualizer,
-                        modifier = Modifier.testTag("open_equalizer_button")
-                    )
-                    SonoraSettingsDivider()
-                    SonoraSettingsActionRow(
-                        title = "Профиль вкусов и статистика",
-                        subtitle = "Любимые настроения, темп и авторекомендации",
-                        valueText = "Открыть",
-                        icon = SonoraIcons.GraphicEq,
-                        iconTint = MaterialTheme.colorScheme.primary,
-                        onClick = onOpenTasteProfile,
-                        modifier = Modifier.testTag("open_taste_profile_button")
-                    )
-                    SonoraSettingsDivider()
-                    SonoraSettingsActionRow(
-                        title = "Резервная копия (.json / .sonoraenc)",
-                        subtitle = "Сохранить или восстановить медиатеку",
-                        valueText = backupValueLabel,
+                        valueText = if (uiState.settings.encryptBackupsEnabled) "AES-256" else "JSON",
                         icon = SonoraIcons.FileUpload,
                         onClick = { showBackupSheet = true },
                         modifier = Modifier.testTag("open_backup_sheet_button")
                     )
+
                     SonoraSettingsDivider()
+
+                    SonoraSettingsActionRow(
+                        title = "Оформление",
+                        subtitle = "Тема интерфейса и Material You",
+                        valueText = themeShortLabel,
+                        icon = SonoraIcons.ColorLens,
+                        onClick = { showThemeSheet = true },
+                        modifier = Modifier.testTag("open_theme_sheet_button")
+                    )
+
+                    SonoraSettingsDivider()
+
                     SonoraSettingsActionRow(
                         title = "Безопасность и защита",
                         subtitle = "Шифрование, HTTPS (TLS 1.2+), целостность и приватность",
@@ -876,13 +1103,21 @@ fun SettingsScreen(
                         onClick = onOpenSecuritySettings,
                         modifier = Modifier.testTag("open_security_settings_button")
                     )
+
                     SonoraSettingsDivider()
-                    val availableTag = when (val upd = uiState.updateState) {
-                        is AppUpdateUiState.Available -> upd.info.tagName
-                        is AppUpdateUiState.ReadyToInstall -> upd.info.tagName
-                        is AppUpdateUiState.Downloading -> upd.info.tagName
-                        else -> null
-                    }
+
+                    SonoraSettingsActionRow(
+                        title = "Профиль вкусов и статистика",
+                        subtitle = "Любимые настроения, темп и авторекомендации",
+                        valueText = "Открыть",
+                        icon = SonoraIcons.GraphicEq,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        onClick = onOpenTasteProfile,
+                        modifier = Modifier.testTag("open_taste_profile_button")
+                    )
+
+                    SonoraSettingsDivider()
+
                     SonoraSettingsActionRow(
                         title = "Версия приложения",
                         subtitle = when {
@@ -900,38 +1135,9 @@ fun SettingsScreen(
                         onClick = onOpenAppUpdate,
                         modifier = Modifier.testTag("open_app_update_button")
                     )
-                }
-            }
-        }
 
-        // СИСТЕМА И ПАМЯТЬ
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SonoraSectionTitle(title = "СИСТЕМА И ПАМЯТЬ")
-                SonoraCard(modifier = Modifier.fillMaxWidth()) {
-                    SonoraSettingsActionRow(
-                        title = "Таймер сна",
-                        subtitle = "Плавное затухание звука перед паузой",
-                        valueText = timerLabel,
-                        icon = SonoraIcons.Bedtime,
-                        iconTint = if (uiState.playbackState.sleepTimerRemainingMs != null) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        onClick = { showSleepTimerSheet = true },
-                        modifier = Modifier.testTag("open_sleep_timer_button")
-                    )
                     SonoraSettingsDivider()
-                    SonoraSettingsActionRow(
-                        title = "Оформление",
-                        subtitle = "Тема интерфейса и Material You",
-                        valueText = themeShortLabel,
-                        icon = SonoraIcons.Palette,
-                        onClick = { showThemeSheet = true },
-                        modifier = Modifier.testTag("open_theme_sheet_button")
-                    )
-                    SonoraSettingsDivider()
+
                     SonoraSettingsActionRow(
                         title = "Очистить потоковый кэш",
                         subtitle = "Временный буфер воспроизведения (офлайн-треки сохранятся)",
@@ -942,7 +1148,9 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.testTag("clear_cache_button")
                     )
+
                     SonoraSettingsDivider()
+
                     SonoraSettingsActionRow(
                         title = "Правовая информация",
                         subtitle = "Условия, политика конфиденциальности и оферта",
@@ -951,7 +1159,9 @@ fun SettingsScreen(
                         onClick = { showLegalOverviewSheet = true },
                         modifier = Modifier.testTag("open_legal_overview_button")
                     )
+
                     SonoraSettingsDivider()
+
                     SonoraSettingsActionRow(
                         title = "Настройки cookies",
                         subtitle = "Управление согласием на функциональные cookies",
