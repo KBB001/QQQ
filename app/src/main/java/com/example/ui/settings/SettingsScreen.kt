@@ -1233,6 +1233,7 @@ fun SettingsScreen(
                                     AppCompatDelegate.setApplicationLocales(
                                         LocaleListCompat.forLanguageTags(code)
                                     )
+                                    (context as? android.app.Activity)?.recreate()
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1245,6 +1246,7 @@ fun SettingsScreen(
                                     AppCompatDelegate.setApplicationLocales(
                                         LocaleListCompat.forLanguageTags(code)
                                     )
+                                    (context as? android.app.Activity)?.recreate()
                                 }
                             )
                             Text(text = label, style = MaterialTheme.typography.bodyLarge)
