@@ -7,7 +7,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.example.core.security.BackupCipher
+import com.example.data.local.FavoritesAutoDownloadManager
 import com.example.domain.model.BackupSettings
+import com.example.domain.model.BackupYouTubeSession
 import com.example.domain.model.LibraryBackup
 import com.example.domain.repository.LibraryRepository
 import com.example.domain.repository.SettingsRepository
@@ -29,7 +31,8 @@ data class BackupRestoreSummary(
     val searchQueriesRestored: Int,
     val settingsRestored: Boolean,
     val playbackRestored: Boolean,
-    val equalizerRestored: Boolean
+    val equalizerRestored: Boolean,
+    val accountsRestored: Int = 0
 )
 
 @Singleton
@@ -38,7 +41,9 @@ class BackupCoordinator @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val playbackManager: PlaybackManager,
-    private val equalizerManager: SonoraEqualizerManager
+    private val equalizerManager: SonoraEqualizerManager,
+    private val youTubeAccountStore: YouTubeAccountStore,
+    private val favoritesAutoDownloadManager: FavoritesAutoDownloadManager
 ) {
     private val jsonCodec = Json {
         prettyPrint = true
@@ -50,14 +55,18 @@ class BackupCoordinator @Inject constructor(
         val currentSettings = settingsRepository.settings.first()
         val playbackSnapshot = playbackManager.getPersistedStateSnapshot()
         val equalizerSnapshot = equalizerManager.getPersistedConfigSnapshot()
+        val accountsSnapshot = youTubeAccountStore.getAllAccountsSnapshot()
+        val activeAccountId = youTubeAccountStore.getActiveAccountIdSnapshot()
+        val autoSyncEnabled = youTubeAccountStore.isAutoSyncEnabledSnapshot()
 
         libraryBackup.copy(
-            version = 2,
+            version = 3,
             exportedAt = System.currentTimeMillis(),
             settings = BackupSettings(
                 audioQuality = currentSettings.audioQuality,
                 themeMode = currentSettings.themeMode,
                 dynamicColorEnabled = currentSettings.dynamicColorEnabled,
+                vinylModeEnabled = currentSettings.vinylModeEnabled,
                 skipSilenceEnabled = currentSettings.skipSilenceEnabled,
                 autoplayEnabled = currentSettings.autoplayEnabled,
                 gaplessPlaybackEnabled = currentSettings.gaplessPlaybackEnabled,
@@ -67,7 +76,16 @@ class BackupCoordinator @Inject constructor(
                 autoCheckUpdatesEnabled = currentSettings.autoCheckUpdatesEnabled
             ),
             playback = playbackSnapshot,
-            equalizer = equalizerSnapshot
+            equalizer = equalizerSnapshot,
+            youtubeSession = if (accountsSnapshot.isNotEmpty()) {
+                BackupYouTubeSession(
+                    accounts = accountsSnapshot,
+                    activeAccountId = activeAccountId,
+                    autoSyncEnabled = autoSyncEnabled
+                )
+            } else {
+                null
+            }
         )
     }
 
@@ -113,6 +131,7 @@ class BackupCoordinator @Inject constructor(
                     settingsRepository.setAudioQuality(s.audioQuality)
                     settingsRepository.setThemeMode(s.themeMode)
                     settingsRepository.setDynamicColorEnabled(s.dynamicColorEnabled)
+                    settingsRepository.setVinylModeEnabled(s.vinylModeEnabled)
                     settingsRepository.setSkipSilenceEnabled(s.skipSilenceEnabled)
                     settingsRepository.setAutoplayEnabled(s.autoplayEnabled)
                     settingsRepository.setGaplessPlaybackEnabled(s.gaplessPlaybackEnabled)
@@ -135,13 +154,26 @@ class BackupCoordinator @Inject constructor(
                     equalizerRestored = true
                 }
 
+                val accountsRestored = sanitizedBackup.youtubeSession?.let { yt ->
+                    youTubeAccountStore.restoreAccountsSnapshot(
+                        restoredAccounts = yt.accounts,
+                        activeAccountId = yt.activeAccountId,
+                        autoSync = yt.autoSyncEnabled
+                    )
+                } ?: 0
+
+                if (libraryResult.tracksRestored > 0 || sanitizedBackup.settings?.autoDownloadFavoritesWifi == true) {
+                    favoritesAutoDownloadManager.resetRetryState()
+                }
+
                 BackupRestoreSummary(
                     tracksRestored = libraryResult.tracksRestored,
                     playlistsRestored = libraryResult.playlistsRestored,
                     searchQueriesRestored = libraryResult.searchQueriesRestored,
                     settingsRestored = settingsRestored,
                     playbackRestored = playbackRestored,
-                    equalizerRestored = equalizerRestored
+                    equalizerRestored = equalizerRestored,
+                    accountsRestored = accountsRestored
                 )
             }
         }
@@ -158,12 +190,23 @@ class BackupCoordinator @Inject constructor(
                 )
             }
 
+        val cleanYoutubeSession = backup.youtubeSession?.let { yt ->
+            yt.copy(
+                accounts = yt.accounts
+                    .filter { it.id.isNotBlank() && it.cookieHeader.isNotBlank() }
+                    .map { acc ->
+                        acc.copy(avatarUrl = cleanUrl(acc.avatarUrl))
+                    }
+            )
+        }
+
         return backup.copy(
             favorites = cleanTracks(backup.favorites),
             history = cleanTracks(backup.history),
             playlists = backup.playlists.map { pl ->
                 pl.copy(tracks = cleanTracks(pl.tracks))
-            }
+            },
+            youtubeSession = cleanYoutubeSession
         )
     }
 

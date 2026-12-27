@@ -121,7 +121,7 @@ jobs:
             yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Build Signed Release APK
+      - name: Build Signed Release (and Debug) APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.jks
           STORE_PASSWORD: ${{ steps.keystore.outputs.using_fallback == 'true' && 'sonora-ci-release' || secrets.KEYSTORE_PASSWORD }}
@@ -130,14 +130,18 @@ jobs:
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           JAVA_TOOL_OPTIONS: "-Djava.awt.headless=true"
-        run: >
-          gradle :app:assembleRelease
-          --no-daemon
-          --no-configuration-cache
-          --no-build-cache
-          --max-workers=2
-          --console=plain
-          -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -Djava.awt.headless=true"
+        run: |
+          GRADLE_TASKS=":app:assembleRelease"
+          if [ "${{ steps.keystore.outputs.using_fallback }}" = "false" ]; then
+            GRADLE_TASKS=":app:assembleRelease :app:assembleDebug"
+          fi
+          gradle $GRADLE_TASKS \
+            --no-daemon \
+            --no-configuration-cache \
+            --no-build-cache \
+            --max-workers=2 \
+            --console=plain \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -Djava.awt.headless=true"
 
       - name: Prepare Release APK Artifact
         shell: bash
@@ -154,6 +158,13 @@ jobs:
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | head -n 1 || true)
           if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
             "$APKSIGNER" verify --print-certs "$OUT_APK" || true
+          fi
+
+          DBG_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          if [ -f "$DBG_SRC" ]; then
+            OUT_DBG="release-assets/sonora-${{ steps.version.outputs.tag }}-debug.apk"
+            cp "$DBG_SRC" "$OUT_DBG"
+            sha256sum "$OUT_DBG" | awk '{print $1}' > "${OUT_DBG}.sha256"
           fi
 
           APK_SHA256=$(awk '{print $1}' "${OUT_APK}.sha256")

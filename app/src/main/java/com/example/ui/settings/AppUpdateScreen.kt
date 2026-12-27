@@ -269,7 +269,7 @@ fun AppUpdateScreen(
                                             color = MaterialTheme.colorScheme.error
                                         )
                                         Text(
-                                            text = "Установлено: ${compatibility.installedCertFingerprint.ifBlank { "неизвестно" }} • Новый APK: ${compatibility.archiveCertFingerprint.ifBlank { "неизвестно" }}.\nAndroid запрещает обновлять приложение поверх другого ключа.\n\n1. Сохраните APK и бэкап медиатеки.\n2. Удалите старую версию Sonora.\n3. Откройте папку «Загрузки», установите APK и восстановите бэкап — следующие релизы будут ставиться напрямую.",
+                                            text = "Установлено: ${compatibility.installedCertFingerprint.ifBlank { "неизвестно" }} • Новый APK: ${compatibility.archiveCertFingerprint.ifBlank { "неизвестно" }}.\nAndroid разрешает прямое обновление только поверх того же ключа. После разового перехода все следующие релизы будут ставиться напрямую без удаления.\n\n1. Нажмите «Сохранить APK и бэкап» — сохранится аккаунт YouTube, медиатека и настройки.\n2. Удалите старую версию.\n3. Откройте «Загрузки», установите новый APK и восстановите копию в Настройках.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

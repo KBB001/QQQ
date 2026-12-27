@@ -773,6 +773,87 @@ class ExampleUnitTest {
         assertEquals("Состав релиза", formatted[1].first)
     }
 
+    @Test
+    fun libraryBackup_roundTripsYouTubeSessionAndVinylSetting() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val account = com.example.domain.model.YouTubeAccount(
+            id = "UC_test_1",
+            name = "Reels rin",
+            handle = "@reelsrin",
+            email = "user@example.com",
+            avatarUrl = "https://yt3.googleusercontent.com/avatar",
+            cookieHeader = "SID=abc; SAPISID=xyz"
+        )
+        val backup = com.example.domain.model.LibraryBackup(
+            version = 3,
+            settings = com.example.domain.model.BackupSettings(vinylModeEnabled = false),
+            youtubeSession = com.example.domain.model.BackupYouTubeSession(
+                accounts = listOf(account),
+                activeAccountId = "UC_test_1",
+                autoSyncEnabled = true
+            )
+        )
+        val encoded = json.encodeToString(com.example.domain.model.LibraryBackup.serializer(), backup)
+        val decoded = json.decodeFromString(com.example.domain.model.LibraryBackup.serializer(), encoded)
+
+        assertEquals(false, decoded.settings?.vinylModeEnabled)
+        assertEquals(1, decoded.youtubeSession?.accounts?.size)
+        assertEquals("UC_test_1", decoded.youtubeSession?.activeAccountId)
+        assertEquals("SID=abc; SAPISID=xyz", decoded.youtubeSession?.accounts?.first()?.cookieHeader)
+    }
+
+    @Test
+    fun appUpdateRepository_selectsMatchingBuildVariantAndExactChecksum() {
+        val assets = listOf(
+            com.example.data.remote.AppUpdateRepository.ApkAsset(
+                name = "sonora-v1.0.12.apk",
+                downloadUrl = "https://github.com/KBB001/QQQ/releases/download/v1.0.12/sonora-v1.0.12.apk",
+                size = 25_000_000L
+            ),
+            com.example.data.remote.AppUpdateRepository.ApkAsset(
+                name = "sonora-v1.0.12.apk.sha256",
+                downloadUrl = "https://github.com/KBB001/QQQ/releases/download/v1.0.12/sonora-v1.0.12.apk.sha256",
+                size = 65L
+            ),
+            com.example.data.remote.AppUpdateRepository.ApkAsset(
+                name = "sonora-v1.0.12-debug.apk",
+                downloadUrl = "https://github.com/KBB001/QQQ/releases/download/v1.0.12/sonora-v1.0.12-debug.apk",
+                size = 28_000_000L
+            ),
+            com.example.data.remote.AppUpdateRepository.ApkAsset(
+                name = "sonora-v1.0.12-debug.apk.sha256",
+                downloadUrl = "https://github.com/KBB001/QQQ/releases/download/v1.0.12/sonora-v1.0.12-debug.apk.sha256",
+                size = 65L
+            )
+        )
+
+        val releasePick = com.example.data.remote.AppUpdateRepository.selectBestApkAsset(
+            assets = assets,
+            preferDebugBuild = false
+        )
+        val debugPick = com.example.data.remote.AppUpdateRepository.selectBestApkAsset(
+            assets = assets,
+            preferDebugBuild = true
+        )
+
+        assertEquals("sonora-v1.0.12.apk", releasePick?.name)
+        assertEquals("sonora-v1.0.12-debug.apk", debugPick?.name)
+        assertEquals(
+            "https://github.com/KBB001/QQQ/releases/download/v1.0.12/sonora-v1.0.12-debug.apk.sha256",
+            com.example.data.remote.AppUpdateRepository.selectChecksumAssetUrl(
+                assets = assets,
+                apkName = "sonora-v1.0.12-debug.apk"
+            )
+        )
+        assertEquals(
+            "https://github.com/KBB001/QQQ/releases/download/v1.0.12/sonora-v1.0.12.apk.sha256",
+            com.example.data.remote.AppUpdateRepository.selectChecksumAssetUrl(
+                assets = assets,
+                apkName = "sonora-v1.0.12.apk"
+            )
+        )
+    }
+
     private class FakeChain(private val req: okhttp3.Request) : okhttp3.Interceptor.Chain {
         override fun request(): okhttp3.Request = req
         override fun proceed(request: okhttp3.Request): okhttp3.Response {

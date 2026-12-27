@@ -16,6 +16,7 @@ data class BackupSettings(
     val audioQuality: AudioQuality = AudioQuality.HIGH,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val dynamicColorEnabled: Boolean = false,
+    val vinylModeEnabled: Boolean = true,
     val skipSilenceEnabled: Boolean = false,
     val autoplayEnabled: Boolean = true,
     val gaplessPlaybackEnabled: Boolean = true,
@@ -23,6 +24,13 @@ data class BackupSettings(
     val screenSecurityEnabled: Boolean = false,
     val encryptBackupsEnabled: Boolean = true,
     val autoCheckUpdatesEnabled: Boolean = true
+)
+
+@Serializable
+data class BackupYouTubeSession(
+    val accounts: List<YouTubeAccount> = emptyList(),
+    val activeAccountId: String? = null,
+    val autoSyncEnabled: Boolean = true
 )
 
 @Serializable
@@ -48,7 +56,7 @@ data class PersistedEqualizerState(
 
 @Serializable
 data class LibraryBackup(
-    val version: Int = 2,
+    val version: Int = 3,
     val exportedAt: Long = System.currentTimeMillis(),
     val favorites: List<Track> = emptyList(),
     val history: List<Track> = emptyList(),
@@ -56,7 +64,8 @@ data class LibraryBackup(
     val searchHistory: List<String> = emptyList(),
     val settings: BackupSettings? = null,
     val playback: PersistedPlaybackState? = null,
-    val equalizer: PersistedEqualizerState? = null
+    val equalizer: PersistedEqualizerState? = null,
+    val youtubeSession: BackupYouTubeSession? = null
 )
 
 data class LibraryImportResult(

@@ -155,7 +155,12 @@ class AppUpdateRepository @Inject constructor(
                 "Доступна версия $tagName, но APK-файл ещё не загружен в релиз."
             )
         val sha256FromAsset = fetchExpectedSha256FromAssets(assets, apkAsset.name)
-        val sha256FromNotes = extractSha256FromText(releaseNotes)
+        val apkCount = countApkAssets(assets)
+        val sha256FromNotes = if (apkCount <= 1 || !apkAsset.name.contains("debug", ignoreCase = true)) {
+            extractSha256FromText(releaseNotes)
+        } else {
+            null
+        }
         return UpdateCheckOutcome.UpdateAvailable(
             AppUpdateInfo(
                 tagName = tagName,
@@ -166,6 +171,15 @@ class AppUpdateRepository @Inject constructor(
                 expectedSha256 = sha256FromAsset ?: sha256FromNotes
             )
         )
+    }
+
+    private fun countApkAssets(assets: JSONArray): Int {
+        var count = 0
+        for (i in 0 until assets.length()) {
+            val name = assets.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+            if (name.endsWith(".apk", ignoreCase = true)) count++
+        }
+        return count
     }
 
     suspend fun findCachedValidApk(info: AppUpdateInfo): File? = withContext(Dispatchers.IO) {
@@ -288,73 +302,116 @@ class AppUpdateRepository @Inject constructor(
         }
     }
 
-    private data class ApkAsset(
+    internal data class ApkAsset(
         val name: String,
         val downloadUrl: String,
         val size: Long
     )
 
-    private fun findApkAsset(assets: JSONArray): ApkAsset? {
-        var firstApk: ApkAsset? = null
-        var fallbackAsset: ApkAsset? = null
-        for (i in 0 until assets.length()) {
-            val item = assets.optJSONObject(i) ?: continue
-            val name = item.optString("name").trim()
-            val url = item.optString("browser_download_url").trim()
-            val size = item.optLong("size", -1L)
-            if (url.isBlank() || !isTrustedDownloadUrl(url)) continue
-            val asset = ApkAsset(name = name, downloadUrl = url, size = size)
-            if (name.endsWith(".apk", ignoreCase = true)) {
-                if (!name.contains("debug", ignoreCase = true)) {
-                    return asset
-                }
-                if (firstApk == null) {
-                    firstApk = asset
-                }
-            }
-            if (fallbackAsset == null) {
-                fallbackAsset = asset
-            }
-        }
-        return firstApk ?: fallbackAsset
-    }
+    private fun findApkAsset(assets: JSONArray): ApkAsset? =
+        selectBestApkAsset(assets, preferDebugBuild = BuildConfig.DEBUG)
 
     private fun fetchExpectedSha256FromAssets(assets: JSONArray, apkName: String): String? {
-        for (i in 0 until assets.length()) {
-            val item = assets.optJSONObject(i) ?: continue
-            val name = item.optString("name").trim()
-            val url = item.optString("browser_download_url").trim()
-            val isChecksumFile = name.endsWith(".sha256", ignoreCase = true) ||
-                name.contains("sha256", ignoreCase = true) ||
-                name.equals("$apkName.sha256", ignoreCase = true)
-            if (!isChecksumFile || !isTrustedDownloadUrl(url)) continue
-            val text = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "SonoraAndroid/${BuildConfig.VERSION_NAME}")
-                    .build()
-                okHttpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+        val url = selectChecksumAssetUrl(assets, apkName) ?: return null
+        val text = runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "SonoraAndroid/${BuildConfig.VERSION_NAME}")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+            }
+        }.getOrNull().orEmpty()
+        return extractSha256FromText(text)
+    }
+
+    internal companion object {
+        internal fun selectBestApkAsset(
+            assets: JSONArray,
+            preferDebugBuild: Boolean
+        ): ApkAsset? = selectBestApkAsset(toAssetList(assets), preferDebugBuild)
+
+        internal fun selectBestApkAsset(
+            assets: List<ApkAsset>,
+            preferDebugBuild: Boolean
+        ): ApkAsset? {
+            var preferredApk: ApkAsset? = null
+            var otherApk: ApkAsset? = null
+            var fallbackAsset: ApkAsset? = null
+            for (asset in assets) {
+                val name = asset.name.trim()
+                val url = asset.downloadUrl.trim()
+                if (url.isBlank() || !isTrustedDownloadUrl(url)) continue
+                val cleanAsset = asset.copy(name = name, downloadUrl = url)
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    val isDebugAsset = name.contains("debug", ignoreCase = true)
+                    if (isDebugAsset == preferDebugBuild) {
+                        if (preferredApk == null) preferredApk = cleanAsset
+                    } else if (otherApk == null) {
+                        otherApk = cleanAsset
+                    }
+                } else if (fallbackAsset == null && !name.endsWith(".sha256", ignoreCase = true)) {
+                    fallbackAsset = cleanAsset
                 }
-            }.getOrNull().orEmpty()
-            val extracted = extractSha256FromText(text)
-            if (!extracted.isNullOrBlank()) return extracted
+            }
+            return preferredApk ?: otherApk ?: fallbackAsset
         }
-        return null
-    }
 
-    private fun extractSha256FromText(text: String): String? {
-        if (text.isBlank()) return null
-        val match = Regex("\\b([a-fA-F0-9]{64})\\b").find(text) ?: return null
-        return match.groupValues[1].lowercase()
-    }
+        internal fun selectChecksumAssetUrl(assets: JSONArray, apkName: String): String? =
+            selectChecksumAssetUrl(toAssetList(assets), apkName)
 
-    private fun isTrustedDownloadUrl(url: String): Boolean {
-        val parsed = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-        val host = parsed.host?.lowercase() ?: return false
-        return host == "github.com" ||
-            host.endsWith(".github.com") ||
-            host.endsWith(".githubusercontent.com")
+        internal fun selectChecksumAssetUrl(assets: List<ApkAsset>, apkName: String): String? {
+            val exactName = "$apkName.sha256"
+            val baseStem = apkName.substringBeforeLast('.')
+            var genericChecksumUrl: String? = null
+            var checksumCount = 0
+
+            for (asset in assets) {
+                val name = asset.name.trim()
+                val url = asset.downloadUrl.trim()
+                val isChecksumFile = name.endsWith(".sha256", ignoreCase = true) ||
+                    name.contains("sha256", ignoreCase = true)
+                if (!isChecksumFile || !isTrustedDownloadUrl(url)) continue
+
+                checksumCount++
+                if (name.equals(exactName, ignoreCase = true) ||
+                    (baseStem.isNotBlank() && name.equals("$baseStem.sha256", ignoreCase = true))
+                ) {
+                    return url
+                }
+                if (genericChecksumUrl == null) {
+                    genericChecksumUrl = url
+                }
+            }
+            return if (checksumCount == 1) genericChecksumUrl else null
+        }
+
+        private fun toAssetList(assets: JSONArray): List<ApkAsset> = buildList {
+            for (i in 0 until assets.length()) {
+                val item = assets.optJSONObject(i) ?: continue
+                add(
+                    ApkAsset(
+                        name = item.optString("name").trim(),
+                        downloadUrl = item.optString("browser_download_url").trim(),
+                        size = item.optLong("size", -1L)
+                    )
+                )
+            }
+        }
+
+        internal fun extractSha256FromText(text: String): String? {
+            if (text.isBlank()) return null
+            val match = Regex("\\b([a-fA-F0-9]{64})\\b").find(text) ?: return null
+            return match.groupValues[1].lowercase()
+        }
+
+        internal fun isTrustedDownloadUrl(url: String): Boolean {
+            val parsed = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+            val host = parsed.host?.lowercase() ?: return false
+            return host == "github.com" ||
+                host.endsWith(".github.com") ||
+                host.endsWith(".githubusercontent.com")
+        }
     }
 }

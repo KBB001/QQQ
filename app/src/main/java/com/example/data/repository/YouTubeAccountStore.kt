@@ -105,6 +105,50 @@ class YouTubeAccountStore @Inject constructor(
 
     suspend fun getAllAccountsSnapshot(): List<YouTubeAccount> = accounts.first()
 
+    suspend fun getActiveAccountIdSnapshot(): String? {
+        val prefs = context.youtubeAccountDataStore.data.first()
+        val all = decodeAccounts(prefs[KEY_ACCOUNTS_JSON])
+        val activeId = prefs[KEY_ACTIVE_ACCOUNT_ID]
+        return all.firstOrNull { it.id == activeId }?.id ?: all.firstOrNull()?.id
+    }
+
+    suspend fun restoreAccountsSnapshot(
+        restoredAccounts: List<YouTubeAccount>,
+        activeAccountId: String?,
+        autoSync: Boolean
+    ): Int {
+        val validRestored = restoredAccounts.filter {
+            it.id.isNotBlank() && it.cookieHeader.isNotBlank()
+        }
+        if (validRestored.isEmpty()) return 0
+
+        var addedOrUpdated = 0
+        context.youtubeAccountDataStore.edit { prefs ->
+            val existing = decodeAccounts(prefs[KEY_ACCOUNTS_JSON]).toMutableList()
+            validRestored.forEach { acc ->
+                val idx = existing.indexOfFirst { it.id == acc.id }
+                if (idx >= 0) {
+                    existing[idx] = acc
+                } else {
+                    existing.add(acc)
+                }
+                addedOrUpdated++
+            }
+            prefs[KEY_ACCOUNTS_JSON] = encodeAccounts(existing)
+            val resolvedActive = existing.firstOrNull { it.id == activeAccountId }
+                ?: existing.firstOrNull { it.id == prefs[KEY_ACTIVE_ACCOUNT_ID] }
+                ?: existing.firstOrNull()
+            if (resolvedActive != null) {
+                prefs[KEY_ACTIVE_ACCOUNT_ID] = resolvedActive.id
+                cachedActiveAccount = resolvedActive
+            }
+            prefs[KEY_AUTO_SYNC_ENABLED] = autoSync
+            cachedAutoSyncEnabled = autoSync
+        }
+        clearSessionExpired()
+        return addedOrUpdated
+    }
+
     suspend fun upsertAndActivateAccount(account: YouTubeAccount) {
         context.youtubeAccountDataStore.edit { prefs ->
             val current = decodeAccounts(prefs[KEY_ACCOUNTS_JSON]).toMutableList()

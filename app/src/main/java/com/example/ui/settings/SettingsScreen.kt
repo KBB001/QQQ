@@ -128,6 +128,7 @@ fun SettingsScreen(
 
     fun notifyRestoreSuccess(summary: com.example.data.repository.BackupRestoreSummary) {
         val parts = buildList {
+            if (summary.accountsRestored > 0) add("аккаунт YouTube")
             if (summary.tracksRestored > 0) add("треков: ${summary.tracksRestored}")
             if (summary.playlistsRestored > 0) add("плейлистов: ${summary.playlistsRestored}")
             if (summary.searchQueriesRestored > 0) add("запросов: ${summary.searchQueriesRestored}")
@@ -477,7 +478,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
-                    text = "Сохраняет избранное, плейлисты, историю, настройки аудио и активную очередь воспроизведения.",
+                    text = "Сохраняет аккаунт YouTube, избранное, плейлисты, историю, настройки аудио и активную очередь воспроизведения.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -705,6 +706,23 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelMedium.tabularNums(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        // БЫСТРОЕ ВОССТАНОВЛЕНИЕ ПРИ ЧИСТОЙ УСТАНОВКЕ
+        if (activeAccount == null && uiState.favoritesCount == 0 && uiState.playlistsCount == 0) {
+            item {
+                SonoraCard(modifier = Modifier.fillMaxWidth()) {
+                    SonoraSettingsActionRow(
+                        title = "Есть резервная копия?",
+                        subtitle = "Восстановите аккаунт YouTube, плейлисты и настройки в один тап",
+                        valueText = "Восстановить",
+                        icon = SonoraIcons.FileDownload,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                        modifier = Modifier.testTag("settings_quick_restore_banner")
                     )
                 }
             }
