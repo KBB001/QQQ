@@ -140,7 +140,7 @@ class PlayerViewModel @Inject constructor(
 
     fun retryLyrics() {
         val track = uiState.value.playbackState.currentTrack ?: return
-        loadLyricsForTrack(track)
+        loadLyricsForTrack(track, forceRefresh = true)
     }
 
     fun searchLyricsManually(artist: String, title: String) {
@@ -148,7 +148,8 @@ class PlayerViewModel @Inject constructor(
         loadLyricsForTrack(
             track = track,
             overrideArtist = artist.trim(),
-            overrideTitle = title.trim()
+            overrideTitle = title.trim(),
+            forceRefresh = true
         )
     }
 
@@ -162,7 +163,8 @@ class PlayerViewModel @Inject constructor(
     private fun loadLyricsForTrack(
         track: Track,
         overrideArtist: String? = null,
-        overrideTitle: String? = null
+        overrideTitle: String? = null,
+        forceRefresh: Boolean = false
     ) {
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
@@ -172,7 +174,9 @@ class PlayerViewModel @Inject constructor(
                 artist = track.artist,
                 durationSeconds = track.durationSeconds,
                 overrideArtist = overrideArtist,
-                overrideTitle = overrideTitle
+                overrideTitle = overrideTitle,
+                videoId = track.id,
+                forceRefresh = forceRefresh
             ).fold(
                 onSuccess = { result ->
                     lyricsFlow.value = LyricsUiState.Success(result)

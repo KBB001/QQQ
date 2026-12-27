@@ -854,6 +854,39 @@ class ExampleUnitTest {
         )
     }
 
+    @Test
+    fun lyricsRepository_preservesArtistOnVersionDashAndGeneratesCleanCandidates() {
+        val repo = LyricsRepository(OkHttpClient())
+
+        // Known artist + version suffix with dash must NOT split artist into song title
+        val (artist1, title1) = repo.resolveSearchArtistAndTitle(
+            rawTitle = "Save Your Tears - Remix (Slowed + Reverb) [feat. Ariana Grande]",
+            rawArtist = "The Weeknd - Topic"
+        )
+        assertEquals("The Weeknd", artist1)
+        assertEquals("Save Your Tears", title1)
+
+        // Label/uploader channel + "Performer - Song" splits cleanly
+        val (artist2, title2) = repo.resolveSearchArtistAndTitle(
+            rawTitle = "Кайрат Нуртас - Ауырмайды журек (Official Video) #shorts",
+            rawArtist = "AGUGAI"
+        )
+        assertEquals("Кайрат Нуртас", artist2)
+        assertEquals("Ауырмайды журек", title2)
+
+        // Multi-artist extraction and candidate list
+        assertEquals("Miyagi", repo.extractPrimaryArtist("Miyagi, Andy Panda - Topic"))
+        val candidates = repo.buildAutoSearchCandidates(
+            rawTitle = "Бро (feat. Scriptonite) [Audio]",
+            rawArtist = "Rauf & Faik",
+            resolvedArtist = "Rauf & Faik",
+            resolvedTitle = "Бро"
+        )
+        assertTrue(candidates.any { it.first == "Rauf & Faik" && it.second == "Бро" })
+        assertTrue(candidates.any { it.first == "Rauf" && it.second == "Бро" })
+        assertTrue(candidates.any { it.first == "" && it.second == "Бро" })
+    }
+
     private class FakeChain(private val req: okhttp3.Request) : okhttp3.Interceptor.Chain {
         override fun request(): okhttp3.Request = req
         override fun proceed(request: okhttp3.Request): okhttp3.Response {

@@ -775,6 +775,52 @@ internal fun LyricsSheetContent(
                                     .testTag("lyrics_manual_title_input")
                             )
                         }
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SonoraFilterPill(
+                                label = "Упростить название",
+                                selected = false,
+                                onClick = {
+                                    val simplified = titleInput
+                                        .replace(Regex("""\s*[(\[][^)\]]*[)\]]"""), "")
+                                        .replace(Regex("""\s+[-–—]\s+.*$"""), "")
+                                        .trim()
+                                    if (simplified.isNotBlank()) {
+                                        titleInput = simplified
+                                        onManualSearch(artistInput, simplified)
+                                    }
+                                }
+                            )
+                            SonoraFilterPill(
+                                label = "Только название",
+                                selected = false,
+                                onClick = {
+                                    if (titleInput.isNotBlank()) {
+                                        artistInput = ""
+                                        onManualSearch("", titleInput)
+                                    }
+                                }
+                            )
+                            SonoraFilterPill(
+                                label = "Поменять местами",
+                                selected = false,
+                                onClick = {
+                                    val prevArtist = artistInput
+                                    val prevTitle = titleInput
+                                    if (prevTitle.isNotBlank()) {
+                                        artistInput = prevTitle
+                                        titleInput = prevArtist
+                                        if (prevArtist.isNotBlank()) {
+                                            onManualSearch(prevTitle, prevArtist)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
                         Button(
                             onClick = { onManualSearch(artistInput, titleInput) },
                             enabled = titleInput.isNotBlank() && lyricsState !is LyricsUiState.Loading,
